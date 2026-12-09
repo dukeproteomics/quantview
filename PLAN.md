@@ -8,7 +8,7 @@ See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings
 | 2 | Live processing chain (filter, normalize, impute, rollup) in a worker; before/after; downstream-effect strip; A/B compare | first version built 2026-12-08, waiting for user review |
 | 3 | Comparisons, tests, volcano / scatter / heatmap / Venn, protein view | |
 | 2b | R engine: processing in R (filter, normalize incl. vsn, impute, rollup, stats, limpa), page = interface | built 2026-12-08, waiting for user review |
-| 4 | Peptide / PTM level, Publish (results saved into the file), Claude recommendations, LIMS sample sheet, sessions | |
+| 4 | Peptide / PTM level, Publish, Claude recommendations, LIMS sample sheet, sessions | results saved into the file: built 2026-12-08 |
 
 ## Pilot data
 - 11488: `/home/user/Claude_Shiny/data/input/11488/20261104_140253_11488_Enkbayar_103126_Report.tsv` (Spectronaut precursor
@@ -56,3 +56,14 @@ See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings
   when the engine is there. 11488: 17 s first run (DPC-Quant 15.8 s), then later steps instant. Impute step shows the DPC.
 - 11488 limpa vs Perseus / sum / moderated: SPQC CV 8.2 vs 6.0%, Up/Down 124/103 vs 119/81, BH 1 vs 3, casein error 1.89 vs
   2.42 log2 (but the casein design does not hold on 11488), ADH CV 9.4 vs 9.7%.
+
+## Results saved into the file (2026-12-08)
+- "Save results into the file" (Process pane, File menu; engine only) -> POST api/save: the engine writes the current result,
+  its settings, the design and the engine versions into the .html (block `qn-results`, zlib + base64, before the data blocks;
+  temp file + rename; a new save replaces the old one). Precursor tables are stored as q16 (uint16, 0.0005 log2), the rest full.
+  11488 with limpa: 11.5 -> 21.1 MB.
+- Opening a saved file: the first time a given save is seen in a browser, its settings and design replace the browser's own
+  (localStorage `savedSeen`). Without the engine the saved R results are shown read-only (banner; "Try other settings in the
+  browser" runs the JS fallback; "Back to the saved results"). With the engine: "Restore the saved settings".
+- `build` keeps a saved block when it rewrites the file (`--drop-results` removes it).
+- Checked headless on 11488: saved limpa metrics identical offline (fresh profile), explore and back, re-save, rebuild.

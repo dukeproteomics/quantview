@@ -15,7 +15,12 @@ const QW = (() => {
   }
   function unpack(buf) {
     const hl = new DataView(buf).getUint32(0, true), h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 8, hl))), base = 8 + hl, b = {};
-    for (const [k, x] of Object.entries(h.blocks || {})) b[k] = new T[x.type](buf, base + x.offset, x.length);
+    for (const [k, x] of Object.entries(h.blocks || {})) {
+      if (x.type === "q16") {   // saved files: log2 as uint16, (code - 1) / 1000 - 10, 0 = missing
+        const u = new Uint16Array(buf, base + x.offset, x.length), f = new Float32Array(x.length);
+        for (let i = 0; i < x.length; i++) f[i] = u[i] ? (u[i] - 1) / 1000 - 10 : NaN; b[k] = f;
+      } else b[k] = new T[x.type](buf, base + x.offset, x.length);
+    }
     delete h.blocks; return { h, b };
   }
   /* the chain input (procInput) -> one binary message */

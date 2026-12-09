@@ -7,12 +7,12 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
 const { esc, f: fmt } = QC_;
 
-async function inflate(id) {
+async function inflate(id, fmt = "gzip") {
   const s = $("#" + id).textContent.trim();
   if (!s) return new ArrayBuffer(0);
   const bin = atob(s), u = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-  return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+  return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream(fmt))).arrayBuffer();
 }
 let D, Q, RT16, U8;
 try {
@@ -42,8 +42,15 @@ function sheetDesign() {
 const st = { stage: "raw", view: "load", tab: "overview", level: "protein", qthr: 0.01, showSPQC: true, hideContam: false, pair: [0, 1],
              pcx: 0, pcy: 1, approved: false, design: sheetDesign() };
 try { const sv = JSON.parse(localStorage.getItem(KEY) || "null"); if (sv) Object.assign(st, sv); } catch (e) { }
+/* results saved into this file by the R engine ("Save results into the file"): the result, its settings and the design.
+   The first time a saved version is opened here, its settings and design replace the browser's own; later edits are kept. */
+let SAVED = null;
+if ($("#qn-results")) try { const { h, b } = QW.unpack(await inflate("qn-results", "deflate")); const res = QW.toResult(h, b); delete res.saved; SAVED = { meta: h.saved, res }; }
+  catch (e) { console.error("saved results could not be read", e); }
+if (SAVED && st.savedSeen !== SAVED.meta.time) { const s = SAVED.meta.state;
+  Object.assign(st, { design: s.design, qthr: s.qthr, stage: s.stage || "proc", proc: JSON.parse(JSON.stringify(SAVED.meta.params)), savedSeen: SAVED.meta.time, approved: true }); }
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, stage: st.stage })); } catch (e) { }
+  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, stage: st.stage, savedSeen: st.savedSeen })); } catch (e) { }
 }
 (location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
   if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
@@ -167,7 +174,7 @@ function render() {
   ({ load: renderLoad, organize: renderOrganize, qc: renderQC, process: renderProcess, compare: renderCompare, publish: renderPublish })[st.view]();
   $("#statusbar").textContent = `${D.meta.name} · ${D.meta.format} · ${D.meta.level}-level report · ${C.inc.length} of ${m} samples included · ` +
     `${LEVELS[st.level].toLowerCase()} shown, ${st.stage === "proc" && PROC.res ? "processed values (" + esc(NORMS[PROC.res.params.norm.method]) + ", " + esc(IMPS[PROC.res.params.impute.method]) + ", " + esc(ROLLS[PROC.res.params.rollup.method]) + ")" : "raw values"} · ` +
-    `engine: ${ENGINE_NAME} · ` + (PROC.res ? `chain: filter ${PROC.res.t.filter.toFixed(0)} · normalize ${PROC.res.t.norm.toFixed(0)} · impute ${PROC.res.t.impute.toFixed(0)} · roll up ${PROC.res.t.rollup.toFixed(0)} · stats ${PROC.res.t.stats.toFixed(0)} ms` : "chain: computing…");
+    (PROC.readOnly ? `saved R results (${SAVED.meta.time}) · ` : `engine: ${ENGINE_NAME} · `) + (PROC.res ? `chain: filter ${PROC.res.t.filter.toFixed(0)} · normalize ${PROC.res.t.norm.toFixed(0)} · impute ${PROC.res.t.impute.toFixed(0)} · roll up ${PROC.res.t.rollup.toFixed(0)} · stats ${PROC.res.t.stats.toFixed(0)} ms` : "chain: computing…");
 }
 function dashboard() {
   const pc = C.rows.protein.length, pp = C.rows.peptide.length, pr = C.rows.precursor.length;
@@ -513,8 +520,12 @@ function defaultProc() {
     stats: { num: gs[1]?.name || "", den: gs[0]?.name || "", test: ENGINE ? "dpcde" : "welch", fc: 1.5, p: 0.05, adj: false, mf: 0.6 } };
 }
 st.proc = st.proc || defaultProc(); st.procStep = st.procStep || "filter";
-if (!ENGINE) { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(st.proc[a][b])) st.proc[a][b] = defaultProc()[a][b]; } coupleLimpa(st.proc, "impute"); }
 const PROC = { w: null, bench: null, id: 0, latest: 0, version: 0, res: null, pin: null, busy: false, benchRes: {}, benchBusy: null };
+const sameAsSaved = () => SAVED && JSON.stringify(st.proc) === JSON.stringify(SAVED.meta.params);
+PROC.readOnly = !ENGINE && !!SAVED && sameAsSaved();   // offline with the saved settings: show the saved R results, settings read-only
+function savedResult() { const r = SAVED.res; r.params = JSON.parse(JSON.stringify(SAVED.meta.params)); r.metrics = metricsOf(r); r.saved = true; return r; }
+function dropROnly() { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(st.proc[a][b])) st.proc[a][b] = defaultProc()[a][b]; } coupleLimpa(st.proc, "impute"); }
+if (!ENGINE && !PROC.readOnly) { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(st.proc[a][b])) st.proc[a][b] = defaultProc()[a][b]; } coupleLimpa(st.proc, "impute"); }
 let RTMED = null;
 function rtMedian() {
   if (RTMED) return RTMED; RTMED = new Float64Array(N);
@@ -537,6 +548,10 @@ function newWorker(onmsg) {
 let INPUT = null;
 function procInit() {   // (re)send the input: on load, and when samples, groups or the q cutoff change
   INPUT = procInput();
+  if (PROC.readOnly) {
+    if (PROC.sig === SAVED.meta.state.sig) { PROC.res = savedResult(); PROC.busy = false; return; }
+    PROC.readOnly = false; dropROnly();   // samples or groups changed since the save: the saved result no longer applies
+  }
   const send = w => w && w.postMessage({ type: "init", input: INPUT });
   if (!PROC.w) PROC.w = ENGINE ? QW.serverWorker(onResult) : newWorker(onResult); if (!PROC.bench) PROC.bench = ENGINE ? QW.serverWorker(onBench) : newWorker(onBench);
   send(PROC.w); send(PROC.bench); PROC.benchRes = {};
@@ -547,6 +562,7 @@ function procInit() {   // (re)send the input: on load, and when samples, groups
 }
 let runTimer = null;
 function procRun(params = st.proc, tag = "cur") {
+  if (PROC.readOnly) return;
   const id = ++PROC.id; if (tag === "cur") PROC.latest = id;
   const msg = { type: "run", id, tag, params: JSON.parse(JSON.stringify(params)) };
   if (PROC.w) { if (tag === "cur") { clearTimeout(runTimer); PROC.busy = true; procStatus(); runTimer = setTimeout(() => PROC.w.postMessage(msg), 80); } else PROC.w.postMessage(msg); }
@@ -642,12 +658,13 @@ function recommend(step) {
     return { text: t, ok: p.norm.method === "sltmm" || (best && best[0] === p.norm.method) };
   }
   const bench = `In the triple-spike benchmark the observed false call rate (mean / worst comparison) was 3.1 / 5.1% with limpa, 3.7 / 9.0% with Perseus and 8.3 / 22.5% with Duke + bottom-X (the most true calls, but inflated false ones).`;
-  if (step === "impute") return ENGINE ? { text: `limpa: no imputation. ${bench} Perseus (down-shift 1.8 SD, width 0.3 SD) is the best imputation if you want filled-in values.` + (r && p.impute.method !== "limpa" ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "limpa" }
+  const RE = ENGINE || PROC.readOnly;   // R results (live or saved): the R recommendations apply
+  if (step === "impute") return RE ? { text: `limpa: no imputation. ${bench} Perseus (down-shift 1.8 SD, width 0.3 SD) is the best imputation if you want filled-in values.` + (r && p.impute.method !== "limpa" ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "limpa" }
     : { text: `Perseus (down-shift 1.8 SD, width 0.3 SD). ${bench} limpa needs the R engine: open this file with <code>python3 -m quantview serve</code>.` + (r ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "perseus" };
-  if (step === "rollup") return ENGINE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (lab default; on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
+  if (step === "rollup") return RE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (lab default; on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
     : { text: `Sum of the precursors (lab default). On 11488 it gave slightly lower CVs than MaxLFQ; MaxLFQ is the better choice when samples differ a lot in which precursors they measure.`, ok: p.rollup.method === "sum" };
   const cut = `fold change ≥ 1.5, p ≤ 0.05 on raw p, missing factor ≥ 0.6 (the DPDP rule); the BH-adjusted count is shown alongside`;
-  if (step === "stats") return ENGINE && p.rollup.method === "limpa" ? { text: `dpcDE: limma's moderated t with precision weights from the DPC-Quant standard errors; ${cut}. In the triple-spike benchmark the weights carried most of limpa's benefit (false call rate 3.1 / 5.1% with dpcDE, 4.2 / 8.3% with plain limma on the same values).`, ok: p.stats.test === "dpcde" && p.stats.fc === 1.5 && p.stats.p === 0.05 }
+  if (step === "stats") return RE && p.rollup.method === "limpa" ? { text: `dpcDE: limma's moderated t with precision weights from the DPC-Quant standard errors; ${cut}. In the triple-spike benchmark the weights carried most of limpa's benefit (false call rate 3.1 / 5.1% with dpcDE, 4.2 / 8.3% with plain limma on the same values).`, ok: p.stats.test === "dpcde" && p.stats.fc === 1.5 && p.stats.p === 0.05 }
     : { text: `Welch t-test, ${cut}. With 3 replicates the moderated t (limma) borrows variance across proteins and is usually more powerful.`, ok: p.stats.test === "welch" && p.stats.fc === 1.5 && p.stats.p === 0.05 };
   return rec;
 }
@@ -700,7 +717,8 @@ function renderProcess() {
   const diffs = A && PROC.pin.params ? diffParams(PROC.pin.params, p) : [];
   v.innerHTML = `<div class="split-h grow">
     <div class="pane" style="width:440px"><div class="pane-title">Processing steps <span class="ev">click a step for its settings and plots</span>
-      <button class="btn" data-act="proc-reset" style="margin-left:auto">Recommended settings</button></div><div class="pane-body pcards">${cards}</div></div>
+      <button class="btn" data-act="proc-reset" style="margin-left:auto">Recommended settings</button>${ENGINE ? `<button class="btn primary" data-act="save-results" title="Write these results, their settings and the design into the .html file, so anyone who opens it sees them without the engine">Save results into the file</button>` : ""}</div>
+      <div class="pane-body pcards">${savedBanner()}${cards}</div></div>
     <div class="split-v grow">
       <div class="pane"><div class="pane-title">Downstream effect ${A ? `<span class="badge">A = pinned version</span>` : ""}
         <button class="btn" data-act="pin">${A ? "Pin current as A again" : "Pin current as A"}</button>${A ? `<button class="btn" data-act="restoreA">Go back to A</button><button class="btn" data-act="unpin">Clear A</button>` : ""}
@@ -708,6 +726,7 @@ function renderProcess() {
         <div class="pane-body" style="padding:2px 8px;max-height:330px">${strip}${diffs.length ? `<div class="plotnote">A differs from the current settings in: <b>${diffs.map(esc).join("; ")}</b></div>` : ""}</div></div>
       <div class="pane grow"><div class="pane-title" id="procplots-title"></div><div class="tabbody"><div class="plots" id="procplots"></div></div></div>
     </div></div>`;
+  if (PROC.readOnly) $$("[data-p], [data-act^='bench:'], [data-act='proc-reset'], [data-act='pin']", v).forEach(el => el.disabled = true);
   $$("[data-p]", v).forEach(el => el.onchange = () => {
     const [s, k] = el.dataset.p.split("."), val = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
     st.proc[s][k] = val; if (k === "method") coupleLimpa(st.proc, s); persist(); procRun(); render();
@@ -835,7 +854,32 @@ function onBench(e) {
   if (st.view === "process") render();
   benchNext();
 }
+function savedBanner() {
+  if (!SAVED) return "";
+  const s = SAVED.meta, p = s.params, eng = s.engine ? `R ${s.engine.r}, limma ${s.engine.packages.limma}, limpa ${s.engine.packages.limpa}` : "R";
+  const what = `${esc(NORMS[p.norm.method])} · ${esc(IMPS[p.impute.method])} · ${esc(ROLLS[p.rollup.method])} · ${esc(TESTS[p.stats.test] || p.stats.test)}`;
+  if (PROC.readOnly) return `<div class="yellowbox small"><b>Saved results</b>, computed by the R engine (${esc(eng)}) on ${esc(s.time)}: ${what}.
+    This file was opened without the engine, so the settings are shown read-only. <button class="btn" data-act="saved-explore">Try other settings in the browser</button></div>`;
+  return `<div class="yellowbox small"><b>Saved in this file</b> on ${esc(s.time)}: ${what}.${sameAsSaved() ? " These are the current settings." : ` <button class="btn" data-act="saved-restore">${ENGINE ? "Restore the saved settings" : "Back to the saved results"}</button>`}</div>`;
+}
+async function saveResults() {
+  if (!ENGINE) { $("#statusbar").textContent = "Saving results into the file needs the R engine: open it with python3 -m quantview serve."; return; }
+  if (!PROC.res || PROC.busy || !INPUT) { $("#statusbar").textContent = "Wait until the chain has finished, then save."; return; }
+  const state = { design: st.design, qthr: st.qthr, stage: st.stage, sig: PROC.sig };
+  $("#statusbar").textContent = "Saving the results into the file…";
+  try {
+    const res = await fetch("api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: INPUT.id, params: st.proc, state }) });
+    const j = await res.json(); if (!res.ok) throw new Error(j.error || res.statusText);
+    SAVED = { meta: { time: j.time, engine: ENGINE, params: JSON.parse(JSON.stringify(st.proc)), state }, res: PROC.res };
+    st.savedSeen = j.time; persist(); render();
+    $("#statusbar").textContent = `Saved the results into ${j.file} (${(j.size / 1e6).toFixed(1)} MB) at ${j.time}. Anyone who opens the file sees them, also without the engine.`;
+  } catch (e) { $("#statusbar").textContent = "Could not save: " + e.message + (/not loaded/.test(e.message) ? " (the engine was restarted: change any setting, then save again)" : ""); }
+}
 function procAction(a) {
+  if (a === "save-results") { saveResults(); return true; }
+  if (a === "saved-explore") { PROC.readOnly = false; dropROnly(); persist(); procRun(); render(); return true; }
+  if (a === "saved-restore") { st.proc = JSON.parse(JSON.stringify(SAVED.meta.params)); persist();
+    if (!ENGINE && PROC.sig === SAVED.meta.state.sig) { PROC.readOnly = true; PROC.res = savedResult(); } else procRun(); render(); return true; }
   if (a === "pin") { if (!PROC.res) return; PROC.pin = { params: JSON.parse(JSON.stringify(st.proc)), res: PROC.res }; render(); return true; }
   if (a === "unpin") { PROC.pin = null; render(); return true; }
   if (a === "restoreA") { if (!PROC.pin) return; st.proc = JSON.parse(JSON.stringify(PROC.pin.params)); persist(); procRun(); render(); return true; }
@@ -872,7 +916,7 @@ function helpDialog() {
   <dt>QC</dt><dd>Counts, intensity distributions, correlation, CVs, PCA, missing values, spike-ins and retention time for the raw data.</dd>
   <dt>Process · Compare · Publish</dt><dd>Coming next: the processing chain with live effects, the statistics, and the report.</dd></dl>
   <h3>Toolbar</h3><dl><dt>Level</dt><dd>Protein groups, peptides or precursors: every view switches.</dd><dt>Precursor q</dt><dd>Precursors count in a sample only at or below this q-value.</dd></dl>
-  <p>Hover any bar, box, point or cell for its values. Processing runs in the R engine when this page is opened from it (<code>python3 -m quantview serve</code>); opened as a file, the same chain runs in the browser without vsn and limpa. Your groups and settings are kept in this browser.</p>`);
+  <p>Hover any bar, box, point or cell for its values. Processing runs in the R engine when this page is opened from it (<code>python3 -m quantview serve</code>); opened as a file, the same chain runs in the browser without vsn and limpa. <b>Save results into the file</b> (Process, or the File menu; engine only) writes the results, their settings and the design into this file: opened without the engine, it shows those R results read-only. Your groups and settings are kept in this browser.</p>`);
 }
 function glossaryDialog() {
   modal("Terminology", `<dl><dt>Precursor</dt><dd>One peptide form (sequence + modifications + charge) that the instrument measured.</dd>

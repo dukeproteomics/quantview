@@ -6,6 +6,8 @@
 #   GET  /api/ping     engine version and the methods it has
 #   POST /api/init     the chain input (binary, viewer/engine.js packInput); kept in memory, one dataset at a time
 #   POST /api/run      {"id": input id, "params": settings} -> the result (binary); 409 when the input is not loaded
+#   POST /api/save     {"id", "params", "state"} -> writes that result, the settings and the design into the HTML file itself
+#                      (block qn-results, replacing an earlier save), so the file shows the R results without the engine
 
 args <- commandArgs(trailingOnly = TRUE)
 opt <- list(port = "8790"); for (a in args) if (grepl("^--[^=]+=", a)) opt[[sub("^--([^=]+)=.*", "\\1", a)]] <- sub("^--[^=]+=", "", a)
@@ -27,6 +29,22 @@ resp <- function(status, body, type = "application/json") list(status = status, 
 jresp <- function(status, x) resp(status, as.character(toJSON(x, auto_unbox = TRUE, digits = NA, null = "null")))
 allowed_hosts <- c(paste0("127.0.0.1:", port), paste0("localhost:", port))
 read_body <- function(req) { inp <- req$rook.input; inp$rewind(); inp$read() }
+
+RESULTS_TAG <- '<script type="application/octet-stream" id="qn-results">'
+# write the result into the served file: zlib-compressed, base64, just before the data blocks; atomic (temp file + rename)
+save_into_html <- function(body) {
+  html <- readChar(html_path, file.info(html_path)$size, useBytes = TRUE)
+  s <- regexpr(RESULTS_TAG, html, fixed = TRUE)
+  if (s > 0) { rest <- substring(html, s); e <- regexpr("</script>", rest, fixed = TRUE)
+    html <- paste0(substring(html, 1, s - 1), substring(rest, e + nchar("</script>") + 1)) }   # drop the earlier save (and its newline)
+  anchor <- regexpr('<script type="application/octet-stream" id="qn-data">', html, fixed = TRUE)
+  if (anchor < 0) stop("this file has no QuantView data block")
+  block <- paste0(RESULTS_TAG, jsonlite::base64_enc(memCompress(body, "gzip")), "</script>\n")
+  html <- paste0(substring(html, 1, anchor - 1), block, substring(html, anchor))
+  tmp <- paste0(html_path, ".saving"); con <- file(tmp, "wb"); writeChar(html, con, eos = NULL, useBytes = TRUE); close(con)
+  if (!file.rename(tmp, html_path)) stop("could not replace ", html_path)
+  file.info(html_path)$size
+}
 
 handle <- function(req) {
   if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
@@ -50,6 +68,18 @@ handle <- function(req) {
     log_line(sprintf("run %s/%s/%s/%s/%s: %.2f s (%s)", q$params$filter$minAll, q$params$norm$method, q$params$impute$method, q$params$rollup$method,
                      q$params$stats$test, as.numeric(Sys.time() - t0, units = "secs"), paste(names(r$t), round(unlist(r$t)), sep = " ", collapse = ", ")))
     return(resp(200L, body, "application/octet-stream"))
+  }
+  if (method == "POST" && path == "/api/save") {
+    q <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE)
+    if (is.null(STATE$input) || !identical(q$id, STATE$input$id)) return(jresp(409L, list(error = "input not loaded")))
+    r <- tryCatch(qv_run(STATE$input, q$params), error = function(e) e)
+    if (inherits(r, "error")) return(jresp(500L, list(error = conditionMessage(r))))
+    when <- format(Sys.time(), "%Y-%m-%d %H:%M")
+    saved <- list(time = when, engine = ENGINE[c("engine", "r", "packages")], params = q$params, state = q$state)
+    size <- tryCatch(save_into_html(wire_result(r, extra = list(saved = saved), compact = TRUE)), error = function(e) e)
+    if (inherits(size, "error")) return(jresp(500L, list(error = conditionMessage(size))))
+    log_line(sprintf("saved results into %s (%.1f MB)", basename(html_path), size / 1e6))
+    return(jresp(200L, list(ok = TRUE, time = when, file = basename(html_path), size = size)))
   }
   jresp(404L, list(error = "not found"))
 }

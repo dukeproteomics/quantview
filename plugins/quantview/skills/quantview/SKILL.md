@@ -11,6 +11,8 @@ python3 -m quantview detect --report <Report.tsv>                 # format + dat
 python3 -m quantview new    --report <Report.tsv> --samples <SampleList.xlsx> --dir <experiments/<name>>
 python3 -m quantview build  --dir <experiments/<name>>            # -> <name>.quantview.html (offline, all data inside)
 python3 -m quantview serve  --dir <experiments/<name>>            # R engine: opens http://127.0.0.1:8790/ (processing in R)
+# In the page: Save results into the file (Process) -> the .html shows those R results to anyone, without the engine.
+# build keeps saved results (--drop-results removes them).
 ```
 
 - `new` matches every sheet row to its report column (Raw_Order) and checks the ID is in the run name; it prints problems.

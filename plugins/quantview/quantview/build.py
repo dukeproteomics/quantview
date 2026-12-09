@@ -85,7 +85,18 @@ def _b64gz(b):
     return base64.b64encode(bio.getvalue()).decode()
 
 
-def write_html(data, f32, u16, u8, out_path):
+RESULTS_RX = re.compile(r'<script type="application/octet-stream" id="qn-results">[^<]*</script>\n?')
+
+
+def saved_results(path):
+    """The results block an engine save wrote into an existing file ('' if none)."""
+    if not os.path.exists(path):
+        return ""
+    m = RESULTS_RX.search(open(path, encoding="utf-8").read())
+    return m.group(0) if m else ""
+
+
+def write_html(data, f32, u16, u8, out_path, keep_results=True):
     html = open(os.path.join(VIEWER, "viewer.html"), encoding="utf-8").read()
     css = open(os.path.join(VIEWER, "viewer.css"), encoding="utf-8").read()
     rd = lambda f: open(os.path.join(VIEWER, f), encoding="utf-8").read()
@@ -96,6 +107,10 @@ def write_html(data, f32, u16, u8, out_path):
                  "{{U16}}": _b64gz(u16.tobytes()), "{{U8}}": _b64gz(u8.tobytes())}.items():
         html = html.replace(k, v)
     html = html.replace("/*CSS*/", css).replace("/*WORKER*/", worker.replace("</script", "<\\/script")).replace("/*JS*/", js)
+    kept = saved_results(out_path) if keep_results else ""   # a rebuild keeps the results saved by the engine
+    if kept:
+        anchor = '<script type="application/octet-stream" id="qn-data">'
+        html = html.replace(anchor, kept.rstrip("\n") + "\n" + anchor, 1)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
-    return os.path.getsize(out_path)
+    return os.path.getsize(out_path), bool(kept)

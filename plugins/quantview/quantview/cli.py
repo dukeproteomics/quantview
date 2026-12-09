@@ -2,7 +2,7 @@
 
   python3 -m quantview new    --report R.tsv --samples SampleList.xlsx --dir <experiment dir> [--name N]
   python3 -m quantview detect --report R.tsv
-  python3 -m quantview build  --dir D [--out file.quantview.html]
+  python3 -m quantview build  --dir D [--out file.quantview.html] [--drop-results]   (keeps results saved by the engine)
   python3 -m quantview serve  --dir D [--port 8790] [--no-open]   (the R engine: processing in R, the page as the interface)
 """
 import argparse, json, os, time
@@ -52,7 +52,9 @@ def cmd_build(a):
     print(f"read {rep['n']:,} rows x {len(rep['runs'])} runs in {time.time() - t:.1f}s")
     data, f32, u16, u8 = build.assemble(rep, setup)
     out = a.out or P(a.dir, f"{setup['meta']['name']}.quantview.html")
-    size = build.write_html(data, f32, u16, u8, out)
+    size, kept = build.write_html(data, f32, u16, u8, out, keep_results=not a.drop_results)
+    if kept:
+        print("kept the results saved in the file (use --drop-results to remove them)")
     print(f"{len(data['proteins']):,} protein groups, {len(data['prec']['seqs']):,} peptides, {rep['n']:,} precursors")
     print(f"wrote {out} ({size / 1e6:.1f} MB) in {time.time() - t:.1f}s")
 
@@ -82,7 +84,8 @@ def main():
     p = sp.add_parser("detect"); p.add_argument("--report", required=True); p.set_defaults(f=cmd_detect)
     p = sp.add_parser("new"); p.add_argument("--report", required=True); p.add_argument("--samples", required=True)
     p.add_argument("--dir", required=True); p.add_argument("--name"); p.set_defaults(f=cmd_new)
-    p = sp.add_parser("build"); p.add_argument("--dir", required=True); p.add_argument("--out"); p.set_defaults(f=cmd_build)
+    p = sp.add_parser("build"); p.add_argument("--dir", required=True); p.add_argument("--out")
+    p.add_argument("--drop-results", action="store_true", help="remove the results saved by the engine"); p.set_defaults(f=cmd_build)
     p = sp.add_parser("serve"); p.add_argument("--dir", default="."); p.add_argument("--html"); p.add_argument("--port", type=int, default=8790)
     p.add_argument("--no-open", action="store_true"); p.set_defaults(f=cmd_serve)
     a = ap.parse_args()

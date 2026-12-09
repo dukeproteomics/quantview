@@ -2,8 +2,9 @@
 #   bytes 0-3  header length H (uint32, little endian), bytes 4-7 unused
 #   bytes 8..  JSON header (space padded to a multiple of 8): scalars, plus "blocks": {name: {type, offset, length}}
 #   then the blocks, each starting at a multiple of 8 after the header. Types: f32, f64, i32, u8, i8. Matrices are row-major.
+#   q16 (saved files only): log2 values as uint16, code = round((x + 10) * 1000) + 1, 0 = missing (0.0005 log2 resolution, -10..55).
 
-WIRE_SIZE <- c(f32 = 4L, f64 = 8L, i32 = 4L, u8 = 1L, i8 = 1L)
+WIRE_SIZE <- c(f32 = 4L, f64 = 8L, i32 = 4L, u8 = 1L, i8 = 1L, q16 = 2L)
 
 wire_unpack <- function(raw) {
   hl <- readBin(raw[1:4], "integer", size = 4, endian = "little")
@@ -17,7 +18,8 @@ wire_unpack <- function(raw) {
       f64 = readBin(r, "double", n = len, size = 8, endian = "little"),
       i32 = readBin(r, "integer", n = len, size = 4, endian = "little"),
       u8 = as.integer(r),
-      i8 = readBin(r, "integer", n = len, size = 1, signed = TRUE)) }
+      i8 = readBin(r, "integer", n = len, size = 1, signed = TRUE),
+      q16 = { k <- readBin(r, "integer", n = len, size = 2, signed = FALSE, endian = "little"); v <- (k - 1) / 1000 - 10; v[k == 0] <- NA; v }) }
   h$blocks <- NULL
   list(header = h, blocks = out)
 }
@@ -32,7 +34,8 @@ wire_pack <- function(header, blocks) {
       f64 = writeBin(as.double(x), raw(), size = 8, endian = "little"),
       i32 = writeBin(as.integer(x), raw(), size = 4, endian = "little"),
       u8 = as.raw(as.integer(x)),
-      i8 = writeBin(as.integer(x), raw(), size = 1))
+      i8 = writeBin(as.integer(x), raw(), size = 1),
+      q16 = { k <- round((as.double(x) + 10) * 1000) + 1; k[is.na(k)] <- 0; writeBin(as.integer(pmin(pmax(k, 1), 65535) * (k > 0)), raw(), size = 2, endian = "little") })
     pad <- (8L - length(r) %% 8L) %% 8L; if (pad) r <- c(r, raw(pad))
     meta[[nm]] <- list(type = b$type, offset = off, length = length(x)); parts[[length(parts) + 1]] <- r; off <- off + length(r) }
   header$blocks <- if (length(meta)) meta else structure(list(), names = character(0))
@@ -52,12 +55,13 @@ wire_input <- function(msg) {
 }
 
 # a chain result -> the browser's result message (the same fields as the JS worker's result)
-wire_result <- function(r, extra = list()) {
+wire_result <- function(r, extra = list(), compact = FALSE) {   # compact: precursor tables as q16 (saved files)
   s <- r$stats; R <- r$prot
   hdr <- c(extra, list(steps = r$steps, noiseCut = r$noiseCut, noiseAuto = r$noiseAuto, misCut = r$misCut, off = r$off, tmm = r$tmm,
                        nSubset = r$nSubset, dpc = r$dpc, t = r$t, engine = "R"))
-  bl <- list(keep = list(type = "i32", data = r$keep - 1L), Lf = list(type = "f32", data = r$Lf), Ln = list(type = "f32", data = r$Ln),
-             Li = list(type = "f32", data = r$Li), imp = list(type = "u8", data = 1L * r$imp),
+  lt <- if (compact) "q16" else "f32"
+  bl <- list(keep = list(type = "i32", data = r$keep - 1L), Lf = list(type = lt, data = r$Lf), Ln = list(type = lt, data = r$Ln),
+             Li = list(type = lt, data = r$Li), imp = list(type = "u8", data = 1L * r$imp),
              prot.rows = list(type = "i32", data = R$rows), prot.M = list(type = "f32", data = R$M), prot.np = list(type = "i32", data = R$np),
              meas = list(type = "u8", data = 1L * r$meas))
   if (!is.null(R$se)) bl$prot.se <- list(type = "f32", data = unname(as.matrix(R$se)))
