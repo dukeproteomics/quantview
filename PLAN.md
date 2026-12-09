@@ -95,3 +95,5 @@ User: "the code does the heavy lifting but Claude should be monitoring": runChec
 TMM moved into Normalize (user, 2026-12-09: the after-imputation TMM was a workaround for zeros; never liked it): SL + TMM both
 at Normalize, TMM from measured values only; tmmFrom removed. 11504 (added material, Perseus): factors unchanged vs the old
 measured-values option (51C_1 x1.544 = SL x1.256 x TMM x1.229), R = JS.
+Accept button on every step and clearer impute names (user, 2026-12-09: "None is still a choice"): st.accepted[step] = signature
+of the applied settings up to that step + design; logged to the run log.

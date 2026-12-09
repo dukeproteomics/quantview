@@ -85,7 +85,7 @@ function designChanged() {
   }, 500);
 }
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
+  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
 }
 (location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
   if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
@@ -645,7 +645,7 @@ function normSummary(n) {
 }
 const NORMS = { sltmm: "SL + TMM", sl: "SL (total intensity)", tmm: "TMM", median: "Median", medianratio: "Median ratio", loess: "Loess (intensity)",
   rt: "Retention time", rt_loess: "RT + loess", rlr: "Robust linear regression", quantile: "Quantile", vsn: "VSN (variance stabilizing)", none: "None" };
-const IMPS = { limpa: "None: limpa detection model (DPC)", perseus: "Perseus (down-shifted normal)", duke: "Duke + bottom-X", bottomx: "Bottom-X only", minprob: "MinProb", qrilc: "QRILC", none: "None (keep missing)" };
+const IMPS = { limpa: "limpa: no imputation; missing values handled by the detection model (DPC-Quant)", perseus: "Perseus (down-shifted normal)", duke: "Duke + bottom-X", bottomx: "Bottom-X only", minprob: "MinProb", qrilc: "QRILC", none: "None: leave missing values empty" };
 const ROLLS = { limpa: "DPC-Quant (limpa)", sum: "Sum of precursors", maxlfq: "MaxLFQ", topn: "Top-N mean", medpolish: "Median polish" };
 const TESTS = { dpcde: "dpcDE: limma + precision weights (limpa)", moderated: "Moderated t (limma)", welch: "Welch t-test (DPDP)" };
 const R_ONLY = { "norm.method": ["vsn"], "impute.method": ["limpa"], "rollup.method": ["limpa"], "stats.test": ["dpcde"] };
@@ -878,14 +878,33 @@ const STEPS = { filter: "Filter", norm: "Normalize", impute: "Impute", rollup: "
 const anyPending = () => Object.keys(STEPS).some(pending);
 function editProc(fn) { const d = pdraft(); fn(d); stampNorm(d); st.pdraft = JSON.stringify(d) === JSON.stringify(st.proc) ? null : d; persist(); render(); }
 function applyProc() { if (st.pdraft) { st.proc = st.pdraft; st.pdraft = null; persist(); procRun(); render(); } }
-function applyBar(step) {   // Apply / Discard under a step's settings
+/* Accept (user, 2026-12-09): the analyst confirms each step as applied, also when nothing was changed; recorded in the run log.
+   An acceptance holds for the applied settings of this step and every earlier one, on this data and design. */
+const STEP_KEYS = Object.keys(STEPS);
+const acceptSig = step => JSON.stringify([PROC.sig, ...STEP_KEYS.slice(0, STEP_KEYS.indexOf(step) + 1).map(k => st.proc[k])]);
+const isAccepted = step => st.accepted?.[step]?.sig === acceptSig(step);
+function acceptStep(step) {
+  const earlier = STEP_KEYS.slice(0, STEP_KEYS.indexOf(step)).filter(k => !isAccepted(k));
+  st.accepted = { ...(st.accepted || {}), [step]: { sig: acceptSig(step), time: new Date().toLocaleString() } }; persist(); render();
+  $("#statusbar").textContent = `${STEPS[step]} accepted.` + (earlier.length ? ` Not accepted yet: ${earlier.map(k => STEPS[k]).join(", ")}.` : "");
+  if (ENGINE) { const P0 = st.proc, what = { filter: () => FILTERS.filter(F => F.on(P0.filter)).map(F => F.name).join(", ") || "all filters off",
+      norm: () => `${NORMS[P0.norm.method]}; factors from ${normSummary(P0.norm).replace(/<[^>]+>/g, "")}`, impute: () => IMPS[P0.impute.method],
+      rollup: () => ROLLS[P0.rollup.method], stats: () => `${P0.stats.num} v ${P0.stats.den}, ${TESTS[P0.stats.test] || P0.stats.test}, FC ≥ ${P0.stats.fc}, p ≤ ${P0.stats.p}${P0.stats.adj ? " (BH)" : ""}, MF ≥ ${P0.stats.mf}` }[step]();
+    fetch("api/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ time: new Date().toISOString(), accepted: STEPS[step], setting: what,
+      warnings: PROC.res?.checks || [], notAcceptedBefore: earlier.map(k => STEPS[k]) }) }).catch(() => { }); }
+}
+const acceptedNote = step => isAccepted(step) && !pending(step) ? ` · <b style="color:#2e7d32">accepted</b>` : "";
+function applyBar(step) {   // Apply / Discard / Accept under a step's settings
   const pend = pending(step), others = Object.keys(STEPS).filter(k => k !== step && pending(k)).map(k => STEPS[k]);
-  return `<div class="acts" style="margin:8px 0 4px;display:flex;gap:6px;align-items:center">
-      <button class="btn primary" data-act="p-apply" ${pend || others.length ? "" : "disabled"}>${step === "filter" ? "Apply filters" : "Apply"}</button>
+  const acc = isAccepted(step) && !pend, canAccept = !pend && !STEP_KEYS.slice(0, STEP_KEYS.indexOf(step)).some(pending) && !!PROC.res && !PROC.busy;
+  return `<div class="acts" style="margin:8px 0 4px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      ${acc ? `<span style="color:#2e7d32;font-weight:bold">✔ Accepted</span><span class="ev">${esc(st.accepted[step].time)}</span>`
+        : `<button class="btn primary" data-act="p-accept:${step}" ${canAccept ? "" : "disabled"} title="${canAccept ? "Confirm this step as it is applied (recorded in the run log)" : "Apply or discard the changes first, and wait for the results"}">Accept ${esc(STEPS[step])}</button>`}
+      <button class="btn ${pend || others.length ? "primary" : ""}" data-act="p-apply" ${pend || others.length ? "" : "disabled"}>${step === "filter" ? "Apply filters" : "Apply"}</button>
       <button class="btn" data-act="p-discard" ${pend || others.length ? "" : "disabled"}>Discard changes</button>
       ${pend || others.length ? `<span style="color:#b36b00">Not applied yet: the results and plots are for the applied settings.${others.length ? ` Apply also applies the changes in ${others.join(", ")}.` : ""}</span>` : ""}</div>`;
 }
-const notApplied = step => pending(step) ? ` · <b style="color:#b36b00">changes not applied</b>` : "";
+const notApplied = step => (pending(step) ? ` · <b style="color:#b36b00">changes not applied</b>` : "") + acceptedNote(step);
 const fdraft = () => pdraft().filter;
 const filterPending = () => pending("filter");
 const onv = v => v !== false;   // minOn / groupOn missing in settings saved before 2026-12-09 = on
@@ -993,7 +1012,7 @@ function renderProcess() {
       <label>Factors from</label><span>${normSummary(p.norm)} <button class="btn" data-act="nsub">Choose…</button></span>
 </div>
       <button class="btn" data-act="bench:norm">Compare all methods</button> <span class="ev">${PROC.benchBusy === "norm" ? "running…" : ""}</span>${applyBar("norm")}`),
-    stepCard("impute", "3. Impute", esc(IMPS[p.impute.method]) + notApplied("impute"), `
+    stepCard("impute", "3. Impute", esc(IMPS[p.impute.method].split(";")[0]) + notApplied("impute"), `
       <div class="fgrid"><label>Method</label><span>${sel("impute.method", IMPS, p.impute.method)}</span>
       ${p.impute.method === "perseus" ? `<label>Down-shift / width</label><span>${num("impute.shift", p.impute.shift, .1, 50)} SD, ${num("impute.width", p.impute.width, .05, 50)} SD</span>` : ""}
       ${p.impute.method === "duke" ? `<label>Duke: group missing ≤</label><span>${num("impute.missCut", p.impute.missCut, 5)} % (rest: bottom-X)</span>` : ""}
@@ -1236,7 +1255,7 @@ async function saveMyDefaults() {
 async function saveResults() {
   if (!ENGINE) { $("#statusbar").textContent = "Saving results into the file needs the R engine: open it with python3 -m quantview serve."; return; }
   if (!PROC.res || PROC.busy || !INPUT) { $("#statusbar").textContent = "Wait until the chain has finished, then save."; return; }
-  const state = { design: st.design, qthr: st.qthr, contam: st.contam, stage: st.stage, sig: PROC.sig };
+  const state = { design: st.design, qthr: st.qthr, contam: st.contam, stage: st.stage, sig: PROC.sig, accepted: st.accepted };
   $("#statusbar").textContent = "Saving the results into the file…";
   try {
     const res = await fetch("api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: INPUT.id, params: st.proc, state }) });
@@ -1249,6 +1268,7 @@ async function saveResults() {
 function procAction(a) {
   if (a.startsWith("fset:")) { filterDialog(a.slice(5)); return true; }
   if (a === "p-apply") { applyProc(); return true; }
+  if (a.startsWith("p-accept:")) { acceptStep(a.slice(9)); return true; }
   if (a === "nsub") { normDialog(); return true; }
   if (a === "p-usedef") { editProc(d => { const D0 = defaultProc(); for (const k of ["filter", "norm", "impute", "rollup"]) d[k] = D0[k]; Object.assign(d.stats, { ...D0.stats, num: d.stats.num, den: d.stats.den }); });
     if (!ENGINE) { dropROnly(); persist(); render(); } return true; }

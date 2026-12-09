@@ -57,6 +57,10 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
 - SL + TMM is one Normalize step: SL factors from the Factors-from precursors, then TMM factors from their SL-scaled measured
   values (missing = 0, edgeR drops those pairs); the total factor is applied before imputation (no "TMM after imputation", no
   TMM-from-imputed option: user, 2026-12-09). The factor plot's tooltip splits SL and TMM.
+- Accept (every step): the analyst confirms a step as applied, also when nothing changed (e.g. impute None); "accepted" with
+  the time in the step, logged as {"accepted": step, "setting", "warnings"}. Holds for the applied settings of that step and the
+  earlier ones on this data and design: changing an earlier step or the design clears it. Disabled while changes are pending.
+- Impute names: "limpa: no imputation; missing values handled by the detection model (DPC-Quant)" vs "None: leave missing values empty".
 - Monitoring: every applied run is appended to `<file>.log.jsonl` next to the .html (what changed, settings, results, checks);
   the checks also show under the effect strip. Claude reads this log while the analyst works and points out problems.
 - Filter step: every filter starts off; one row per filter (switch, summary, removed count, Settings… window with the
