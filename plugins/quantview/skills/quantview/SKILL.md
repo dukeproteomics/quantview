@@ -85,6 +85,7 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   and only card n is shown; the page shows a placeholder. Box zoom (compare.js boxZoom, st.zoom) also on the QC pair plot, the CV
   scatter and the Process volcano; QC_.scatter clips its lines to the plot area.
 - Organize: the Samples table (editable in the window too) and the design matrix pop out (st.pop = "org:samples" / "org:dm").
+- Publish: the Final data table pops out with its protein view (st.pop = "pub:data"); search, filter, sort, star and paging work there.
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
   sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),
   Methods (text written from the applied settings and the result; copy / .txt), Settings (tree of every step with its Accept

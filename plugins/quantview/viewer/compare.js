@@ -281,7 +281,7 @@ function protPanel(el, r, k) {
   const bars = QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60 });
   const pp = pepPlot(r, pi, k, W, big);
   el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>
-      <button class="btn" id="starbtn" style="margin-left:auto" title="Starred proteins are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button>${big || st.pop === "cmp" ? "" : popBtn("prot")}</h4>
+      <button class="btn" id="starbtn" style="margin-left:auto" title="Starred proteins are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button>${big || st.pop ? "" : popBtn("prot")}</h4>
     <div style="padding:2px 10px 6px">${esc(q.desc)} · <i>${esc(q.org)}</i>${addedWhy(pi) ? ` · <b style="color:#8e44ad">${esc(addedWhy(pi))}</b>` : ""} · ${r.prot.np[i]} precursors used</div>
     <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">Grey bars: no measured precursor in that sample.</div>${pp}</div>`;
   bindPepPlot(el);

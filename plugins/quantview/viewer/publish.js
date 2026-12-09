@@ -11,7 +11,8 @@ function renderPublish() {
   v.innerHTML = `<div class="pane grow"><div class="tabs">${PUB_TABS.map(([k, l]) => `<div class="tab ${k === st.pubTab ? "active" : ""}" data-ptab="${k}">${l}</div>`).join("")}</div>
     ${warn}<div id="pubbody" style="padding:10px;overflow:auto;flex:1"></div></div>`;
   $$("[data-ptab]", v).forEach(el => el.onclick = () => { st.pubTab = el.dataset.ptab; persist(); render(); });
-  const box = $("#pubbody");
+  let box = $("#pubbody");
+  if (st.pop === "pub:data" && st.pubTab === "data" && r) { box.innerHTML = popHere(); box = popBox("Final data"); }   // the table in the big window
   if (!r) { box.innerHTML = `<div class="empty">Computing the chain…</div>`; return; }
   ({ data: pubData, methods: pubMethods, settings: pubSettings, export: pubExport })[st.pubTab](box, r);
 }
@@ -54,8 +55,9 @@ function pubData(box, r) {
       if (!c.num) return `<td ${c.id === "desc" ? `style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v)}"` : ""}>${esc(v)}${c.id === "acc" && addedWhy(pi) ? ` <span style="color:#8e44ad" title="${esc(addedWhy(pi))}">◆</span>` : ""}</td>`;
       const grey = c.meas != null && r.meas && !r.meas[i * INPUT.m + c.meas];
       return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.html ? c.html(v) : c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
-  box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start">
-    <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} protein groups<span class="help" data-tip="The processed protein values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the protein view; ★ stars a protein. The Export tab writes this table (and more) to Excel.">?</span></h4>
+  const big = isBig(box);
+  box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;${big ? "flex:1;min-width:0" : ""}">
+    <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} protein groups<span class="help" data-tip="The processed protein values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the protein view; ★ stars a protein. The Export tab writes this table (and more) to Excel.">?</span>${big ? "" : popBtn("pub:data")}</h4>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:4px 10px">
         <input id="pubq" placeholder="Search accession, gene, description, organism" value="${esc(st.pubQ || "")}" style="width:300px">
         <select id="pubf">${fl.map(([k, l]) => `<option value="${k}" ${k === f ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -64,7 +66,7 @@ function pubData(box, r) {
         <span class="ev">${idx.length.toLocaleString()} rows${idx.length > PER ? ` · page ${pg + 1} of ${pages}` : ""}</span>
         ${pages > 1 ? `<button class="btn" data-ppg="-1" ${pg ? "" : "disabled"}>◀</button><button class="btn" data-ppg="1" ${pg < pages - 1 ? "" : "disabled"}>▶</button>` : ""}
         ${comps.length ? "" : `<span class="ev">No comparison applied yet (Compare).</span>`}</div>
-      <div style="overflow:auto;max-height:calc(100vh - 260px)"><table class="grid" id="pubtab" style="font-size:11px;white-space:nowrap">${head}${body}</table></div></div>
+      <div style="overflow:auto;max-height:calc(${big ? "95vh - 190px" : "100vh - 260px"})"><table class="grid" id="pubtab" style="font-size:11px;white-space:nowrap">${head}${body}</table></div></div>
     <div id="pubprot" style="width:440px;flex:none"></div></div>`;
   const re = () => { st.pubPage = 0; persist(); render(); };
   $("#pubq").oninput = e => { clearTimeout(pubData.t); pubData.t = setTimeout(() => { st.pubQ = e.target.value; re(); const el = $("#pubq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300); };
