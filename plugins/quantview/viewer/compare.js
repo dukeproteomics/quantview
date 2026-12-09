@@ -1,0 +1,290 @@
+/* ---------- Compare (phase 3): the comparisons, their tests and calls, volcano, proteins, heatmap, Venn and the protein view ----------
+   Spliced into viewer.js (same scope) by build.py. The comparisons live in st.proc.stats.comps ([{num: [groups], den: [groups]}];
+   several groups on one side are pooled), so they are a draft like every Process setting: Apply recomputes, Accept records. */
+const CMP_TABS = [["volcano", "Volcano"], ["table", "Proteins"], ["heatmap", "Heatmap"], ["venn", "Venn"]];
+const compName = c => c ? `${[].concat(c.num).join("+") || "?"} v ${[].concat(c.den).join("+") || "?"}` : "?";
+const testGroups = () => (INPUT?.groups || []).filter(g => !g.spqc).map(g => g.name);
+const fmtP = p => p !== p || p == null ? "–" : p < 0.001 ? p.toExponential(1) : fmt(p, 3);
+const fmtFC = f => f !== f || f == null ? "–" : fmt(f, 2);
+const callTxt = c => c > 0 ? `<b style="color:#c0392b">Up</b>` : c < 0 ? `<b style="color:#2c6fbb">Down</b>` : "";
+const starred = () => new Set(st.stars || []);
+
+/* per-result, per-comparison extras: rows tested, measured in one side only, flags, chance level */
+const CMPX = new WeakMap();
+function cmpExtra(r, k) {
+  let all = CMPX.get(r); if (!all) CMPX.set(r, all = []);
+  if (all[k]) return all[k];
+  const c = r.comps?.[k], cp = st.proc.stats.comps?.[k]; if (!c || !cp) return null;
+  const m = INPUT.m, rows = r.prot.rows, nr = rows.length, G = INPUT.groups;
+  const nc = G.filter(g => [].concat(cp.num).includes(g.name)).flatMap(g => g.cols), dc = G.filter(g => [].concat(cp.den).includes(g.name)).flatMap(g => g.cols);
+  const onoff = new Uint8Array(nr);   // measured (not imputed) on one side only
+  for (let i = 0; i < nr; i++) { const a = nc.some(j => r.meas[i * m + j]), b = dc.some(j => r.meas[i * m + j]); onoff[i] = a !== b ? 1 : 0; }
+  const P0 = st.proc.stats, tested = [], pv = [];
+  for (let i = 0; i < nr; i++) if (c.keepMF[i]) { tested.push(i); pv.push(c.p[i]); }
+  const fin = pv.filter(x => x === x), pi0 = Math.min(1, 2 * fin.filter(x => x > 0.5).length / Math.max(1, fin.length));
+  const nRaw = fin.filter(x => x <= P0.p).length, chance = Math.round(pi0 * fin.length * P0.p);
+  const hits = []; for (let i = 0; i < nr; i++) if (c.call[i]) hits.push(i);
+  const flagged = hits.filter(i => addedWhy(rows[i])), oo = hits.filter(i => onoff[i]);
+  return all[k] = { nc, dc, onoff, tested, nRaw, chance, real: Math.max(0, nRaw - chance), pi0, hits, flagged, oo,
+    flagUp: flagged.filter(i => c.call[i] > 0).length, flagDown: flagged.filter(i => c.call[i] < 0).length };
+}
+/* the code's checks on the comparisons (shown with the other checks and written to the run log) */
+function compareChecks(r, Pp) {
+  const w = [];
+  (Pp.stats.comps || []).forEach((cp, k) => {
+    const c = r.comps?.[k], nm = compName(cp);
+    if (!c) { w.push(`${nm}: not usable (each side needs at least one group, and no group on both sides).`); return; }
+    const x = cmpExtra(r, k); if (!x) return;
+    if (x.nc.length < 2 || x.dc.length < 2) w.push(`${nm}: fewer than 2 samples on one side; the test has almost no power.`);
+    if (!Pp.stats.adj && c.up + c.down > 0 && c.upA + c.downA === 0) w.push(`${nm}: ${c.up + c.down} calls on raw p and none pass BH; about ${x.chance.toLocaleString()} of the ${x.nRaw.toLocaleString()} proteins with raw p ≤ ${Pp.stats.p} are expected by chance.`);
+    if (x.flagged.length >= 3 && (!x.flagUp || !x.flagDown)) w.push(`${nm}: ${x.flagged.length} of the calls are added material (contaminants, spike-ins), all ${x.flagUp ? "up" : "down"}: one side may carry more contamination.`);
+    if (x.hits.length >= 10 && x.oo.length / x.hits.length > 0.3) w.push(`${nm}: ${fmt(100 * x.oo.length / x.hits.length, 0)}% of the calls are measured on one side only; their fold changes rest on missing or modelled values.`);
+  });
+  return w;
+}
+
+function renderCompare() {
+  const v = $("#view-compare"); if (!INPUT) procInit();
+  const r = PROC.res, p = pdraft(), comps = p.stats.comps || [], gs = testGroups(), applied = st.proc.stats.comps || [];
+  if (!(st.cmpSel >= 0 && st.cmpSel < applied.length)) st.cmpSel = 0;
+  if (!CMP_TABS.some(t => t[0] === st.cmpTab)) st.cmpTab = "volcano";
+  const gchk = (k, side, c) => gs.map(g => `<label class="gpick" style="border-color:${grp(g).color}"><input type="checkbox" data-cg="${k}:${side}:${esc(g)}" ${[].concat(c[side]).includes(g) ? "checked" : ""}> ${esc(g)}</label>`).join("");
+  const rowsHtml = comps.map((c, k) => `<div class="crow"><div class="cside">${gchk(k, "num", c)}</div><b class="cv">v</b><div class="cside">${gchk(k, "den", c)}</div>
+      <button class="btn" data-cact="swap:${k}" title="Swap the sides">⇄</button><button class="btn" data-cact="del:${k}" title="Remove this comparison">×</button></div>`).join("")
+    || `<p class="ev">No comparison yet: add one.</p>`;
+  const tests = p.rollup.method === "limpa" ? TESTS : { moderated: TESTS.moderated, welch: TESTS.welch };
+  // summary of the applied comparisons
+  let sum = "";
+  if (r && applied.length) {
+    sum = `<table class="grid cmpsum" style="width:100%;margin-top:6px"><tr><th>Comparison</th><th data-tip="Proteins tested (missing factor ≥ ${st.proc.stats.mf})">Tested</th><th>Up</th><th>Down</th><th data-tip="Calls that also pass Benjamini-Hochberg at p ≤ ${st.proc.stats.p}">BH</th><th data-tip="Proteins with raw p ≤ ${st.proc.stats.p} expected by chance (flat level of the p-values above 0.5), of all with raw p ≤ ${st.proc.stats.p}">Chance</th><th data-tip="Calls that are added material (contaminant list, spike-ins)">Flag</th><th data-tip="Calls measured on one side only">1-side</th></tr>`;
+    applied.forEach((cp, k) => { const c = r.comps?.[k], x = c && cmpExtra(r, k);
+      sum += c ? `<tr class="${k === st.cmpSel ? "csel" : ""}" data-csel="${k}" style="cursor:pointer" data-tip="${x.nc.length} v ${x.dc.length} samples · ${esc(TESTS[c.test] || c.test)}"><td><b>${esc(compName(cp))}</b></td><td class="num">${c.tested.toLocaleString()}</td>
+          <td class="num" style="color:#c0392b">${c.up}</td><td class="num" style="color:#2c6fbb">${c.down}</td><td class="num" style="color:#2e9d2e"><b>${c.upA + c.downA}</b></td>
+          <td class="num ev">${x.chance.toLocaleString()}/${x.nRaw.toLocaleString()}</td><td class="num">${x.flagged.length || ""}</td><td class="num">${x.oo.length || ""}</td></tr>`
+        : `<tr><td>${esc(compName(cp))}</td><td colspan="7" class="ev">not usable: check the groups on each side</td></tr>`; });
+    sum += `</table><div class="ev" style="margin-top:3px">Calls: fold change ≥ ${st.proc.stats.fc}, ${st.proc.stats.adj ? "BH-adjusted" : "raw"} p ≤ ${st.proc.stats.p}, missing factor ≥ ${st.proc.stats.mf}. Click a row to show it.</div>`;
+  }
+  const checks = r ? compareChecks(r, st.proc) : [];
+  const left = `<div class="pane" style="width:470px"><div class="pane-title">Comparisons <span class="ev">numerator v denominator; ticking several groups on a side pools them</span></div>
+    <div class="pane-body">
+      ${rowsHtml}
+      <div class="acts" style="margin:6px 0"><button class="btn" data-cact="add">+ Add comparison</button>${gs.length > 2 ? ` <button class="btn" data-cact="pairs">+ Every pair of groups</button>` : ""}</div>
+      <div class="fgrid" style="margin-top:8px"><label>Test</label><span>${sel("stats.test", tests, p.stats.test)}</span>
+        <label>Fold change ≥</label><span>${num("stats.fc", p.stats.fc, .1)}</span>
+        <label>p ≤</label><span>${num("stats.p", p.stats.p, .01)} ${chk("stats.adj", p.stats.adj)} use the BH-adjusted p for the calls</span>
+        <label>Missing factor ≥</label><span>${num("stats.mf", p.stats.mf, .1)} <span class="ev">share of samples measured, on the better side</span></span></div>
+      ${applyBar("stats")}
+      ${sum}
+      ${checks.length ? `<div class="yellowbox small" style="margin-top:8px"><b>Checks:</b><ul style="margin:4px 0 0 16px;padding:0">${checks.map(c => `<li>${esc(c)}</li>`).join("")}</ul></div>` : ""}
+      <div class="yellowbox small" style="margin-top:8px"><b>Recommended.</b> ${esc(recommend("stats").text.replace(/<[^>]+>/g, ""))}</div>
+    </div></div>`;
+  const csel = applied.length ? `<select id="cmpsel" style="margin-left:auto">${applied.map((cp, k) => `<option value="${k}" ${k === st.cmpSel ? "selected" : ""}>${esc(compName(cp))}${r?.comps?.[k] ? "" : " (not usable)"}</option>`).join("")}</select>` : "";
+  v.innerHTML = `<div class="split-h grow">${left}
+    <div class="pane grow"><div class="tabs">${CMP_TABS.map(([k, l]) => `<div class="tab ${k === st.cmpTab ? "active" : ""}" data-ctab="${k}">${l}</div>`).join("")}${csel}</div>
+      <div class="tabbody"><div class="plots" id="cmpbody"></div></div></div></div>`;
+  if (PROC.readOnly) $$("[data-p], [data-cg], [data-cact], [data-act^='p-']", v).forEach(el => el.disabled = true);
+  // settings and comparisons: drafts, nothing runs until Apply
+  $$("[data-p]", v).forEach(el => el.onchange = () => { const [s, k] = el.dataset.p.split("."), val = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
+    editProc(d => { d[s][k] = val; }); });
+  $$("[data-cg]", v).forEach(el => el.onchange = () => { const [k, side, g] = el.dataset.cg.split(":"), other = side === "num" ? "den" : "num";
+    editProc(d => { const c = d.stats.comps[+k]; c[side] = [].concat(c[side]).filter(x => x !== g); if (el.checked) { c[side].push(g); c[other] = [].concat(c[other]).filter(x => x !== g); }
+      c[side].sort((a, b) => gs.indexOf(a) - gs.indexOf(b)); }); });
+  $$("[data-cact]", v).forEach(el => el.onclick = () => { const [a, k] = el.dataset.cact.split(":");
+    if (a === "pairs") { const n = gs.length * (gs.length - 1) / 2; if (n > 10 && !confirm(`That is ${n} comparisons. Add them all?`)) return; }
+    editProc(d => { const C = d.stats.comps;
+      if (a === "swap") { const c = C[+k]; [c.num, c.den] = [c.den, c.num]; }
+      if (a === "del") C.splice(+k, 1);
+      if (a === "add") C.push({ num: gs[1] ? [gs[1]] : [], den: gs[0] ? [gs[0]] : [] });
+      if (a === "pairs") for (let i = 0; i < gs.length; i++) for (let j = i + 1; j < gs.length; j++) if (!C.some(c => compName(c) === compName({ num: [gs[j]], den: [gs[i]] }))) C.push({ num: [gs[j]], den: [gs[i]] }); }); });
+  $$("[data-csel]", v).forEach(el => el.onclick = () => { st.cmpSel = +el.dataset.csel; render(); });
+  $$("[data-ctab]", v).forEach(el => el.onclick = () => { st.cmpTab = el.dataset.ctab; persist(); render(); });
+  if ($("#cmpsel")) $("#cmpsel").onchange = e => { st.cmpSel = +e.target.value; render(); };
+  const box = $("#cmpbody");
+  if (!r) { box.innerHTML = `<div class="empty">Computing the chain…</div>`; return; }
+  if (!applied.length) { box.innerHTML = `<div class="empty">Add a comparison on the left and press Apply.</div>`; return; }
+  if (!r.comps?.[st.cmpSel]) { box.innerHTML = `<div class="empty">${pending("stats") ? "Press Apply to compute the comparisons." : "This comparison is not usable: check the groups on each side."}</div>`; return; }
+  ({ volcano: cmpVolcano, table: cmpTable, heatmap: cmpHeatmap, venn: cmpVenn })[st.cmpTab](box, r, st.cmpSel);
+}
+
+/* ---------- volcano with hover and click; the protein view next to it ---------- */
+function cmpVolcano(box, r, k) {
+  const c = r.comps[k], x = cmpExtra(r, k), P0 = st.proc.stats, rows = r.prot.rows, n = rows.length, stars = starred();
+  const Wt = box.clientWidth - 20, W = Math.max(440, Math.min(760, Math.floor(Wt * .56))), H = 460;
+  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Volcano: ${esc(compName(st.proc.stats.comps[k]))}<span class="help" data-tip="Each point is a protein group tested in this comparison. Green: passes the cutoffs with BH-adjusted p; yellow: raw p only; grey: not called. Diamonds: added material (contaminant list, spike-ins). Rings: called but measured on one side only. Stars: your starred proteins. Click a point for the protein view.">?</span></h4><div id="volc"></div>
+    <div class="plotnote"><b style="color:#2e9d2e">${c.upA + c.downA}</b> pass BH · <b style="color:#b38f00">${c.up + c.down}</b> called (${c.up} up, ${c.down} down) · ${c.tested.toLocaleString()} tested · about ${x.chance.toLocaleString()} of ${x.nRaw.toLocaleString()} with raw p ≤ ${P0.p} expected by chance</div></div>
+    <div id="cmpprot" style="flex:1;min-width:380px"></div>`;
+  box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
+  const xs = new Float32Array(n), ys = new Float32Array(n), cl = new Array(n), lfc = Math.log2(P0.fc), lp = -Math.log10(P0.p);
+  for (let i = 0; i < n; i++) { const f = c.fc[i], l = f > 0 ? Math.log2(f) : -Math.log2(-f); xs[i] = c.keepMF[i] && c.p[i] === c.p[i] ? l : NaN; ys[i] = -Math.log10(c.p[i]);
+    cl[i] = c.call[i] && c.padj[i] <= P0.p ? "#2e9d2e" : c.call[i] ? "#e5b800" : "#9a9a9a"; }
+  const ymax = Math.max(3, QS.quantile(QS.sortNum(QS.finite(ys)), .999) * 1.08), xm = Math.max(2, QS.quantile(QS.sortNum(QS.finite(Array.from(xs, Math.abs))), .999) * 1.05);
+  const el = $("#volc"), fr = QC_.scatter(el, W, H, xs, ys, { xl: `log2 fold change (${esc(c.num)} / ${esc(c.den)})`, yl: "-log10 p", xr: [-xm, xm], yr: [0, ymax], color: i => cl[i], alpha: .75, r: 2,
+    lines: [{ pts: [[-xm, lp], [xm, lp]], color: "#c00", dash: "4 3", width: 1 }, { pts: [[lfc, 0], [lfc, ymax]], color: "#c00", dash: "4 3", width: 1 }, { pts: [[-lfc, 0], [-lfc, ymax]], color: "#c00", dash: "4 3", width: 1 }] });
+  const sv = el.querySelector("svg"), X = i => fr.X(Math.max(-xm, Math.min(xm, xs[i]))), Y = i => fr.Y(Math.min(ymax, ys[i]));
+  let over = "";
+  for (let i = 0; i < n; i++) { if (xs[i] !== xs[i]) continue; const pi = rows[i];
+    if (addedWhy(pi)) over += `<path d="M${X(i)},${Y(i) - 5}l5,5l-5,5l-5,-5z" fill="none" stroke="#8e44ad" stroke-width="1.5"/>`;
+    else if (c.call[i] && x.onoff[i]) over += `<circle cx="${X(i)}" cy="${Y(i)}" r="4.5" fill="none" stroke="#333"/>`;
+    if (stars.has(pi)) over += `<text x="${X(i)}" y="${Y(i) + 5}" text-anchor="middle" style="font-size:15px;fill:#d35400">★</text><text x="${X(i) + 8}" y="${Y(i) + 4}" class="lab">${esc(P[pi].gene || P[pi].acc)}</text>`;
+    if (pi === st.cmpProt) over += `<circle cx="${X(i)}" cy="${Y(i)}" r="7" fill="none" stroke="#000" stroke-width="2"/>`; }
+  sv.insertAdjacentHTML("beforeend", over);
+  // hover / click: the nearest point within 8 px
+  const scat = el.querySelector(".scat"), near = e => { const b = scat.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top; let best = -1, bd = 64;
+    for (let i = 0; i < n; i++) { if (xs[i] !== xs[i]) continue; const d = (X(i) - mx) ** 2 + (Y(i) - my) ** 2; if (d < bd) { bd = d; best = i; } } return best; };
+  scat.style.cursor = "crosshair";
+  scat.onmousemove = e => { const i = near(e); sv.dataset.tip = i < 0 ? "" : protTip(r, k, i); };
+  scat.onclick = e => { const i = near(e); if (i >= 0) { st.cmpProt = rows[i]; render(); } };
+  protPanel($("#cmpprot"), r, k);
+}
+function protTip(r, k, i) {
+  const c = r.comps[k], pi = r.prot.rows[i], x = cmpExtra(r, k), q = P[pi];
+  return `<b>${esc(q.gene || q.acc)}</b> ${esc(q.g)}<br>${esc(q.desc)}<br>FC ${fmtFC(c.fc[i])} · p ${fmtP(c.p[i])} · BH ${fmtP(c.padj[i])} · MF ${fmt(c.mf[i], 2)}${c.call[i] ? `<br>${c.call[i] > 0 ? "Up" : "Down"}` : ""}${addedWhy(pi) ? `<br><i>${esc(addedWhy(pi))}</i>` : ""}${x.onoff[i] ? "<br><i>measured on one side only</i>" : ""}`;
+}
+/* the protein view: stats in every comparison, the value per sample, its precursors */
+function protPanel(el, r, k) {
+  const rows = r.prot.rows, pos = new Map(); rows.forEach((pi, i) => pos.set(pi, i));
+  let pi = st.cmpProt; if (pi == null || !pos.has(pi)) { const c = r.comps[k]; let best = -1; for (let i = 0; i < rows.length; i++) if (c.call[i] && (best < 0 || c.p[i] < c.p[best])) best = i; pi = best >= 0 ? rows[best] : rows[0]; }
+  const i = pos.get(pi), q = P[pi], m = INPUT.m, cols = INPUT.cols, W = Math.max(360, el.clientWidth - 24), on = starred().has(pi);
+  const applied = st.proc.stats.comps || [];
+  const ctab = `<table class="grid" style="width:100%"><tr><th>Comparison</th><th>FC</th><th>p</th><th>BH p</th><th>MF</th><th>Call</th></tr>${applied.map((cp, kk) => { const c = r.comps[kk];
+    return c ? `<tr ${kk === k ? `style="background:#e6f0fb"` : ""}><td>${esc(compName(cp))}</td><td class="num">${fmtFC(c.fc[i])}</td><td class="num">${fmtP(c.p[i])}</td><td class="num">${fmtP(c.padj[i])}</td><td class="num">${fmt(c.mf[i], 2)}${c.keepMF[i] ? "" : " (not tested)"}</td><td>${callTxt(c.call[i])}</td></tr>` : ""; }).join("")}</table>`;
+  // value per sample (processed, log2); not measured = from imputation or the detection model
+  const ser = Array.from({ length: m }, (_, a) => { const v = r.prot.M[i * m + a], ms = r.meas[i * m + a];
+    return { label: sLabel(cols[a]), color: ms ? sColor(cols[a]) : "#ccc", segs: [{ v: v === v ? v : 0, color: ms ? sColor(cols[a]) : "#d6d6d6" }],
+      tip: `<b>${esc(sLabel(cols[a]))}</b> (${esc(sGroup(cols[a]).name)})<br>log2 ${fmt(v, 2)}${ms ? "" : "<br><i>no measured precursor: the value comes from imputation or the detection model</i>"}` }; });
+  const bars = QC_.bars(W, 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60 });
+  // its precursors (normalized, measured values), the 30 most intense
+  const kp = []; for (let t = 0; t < r.keep.length; t++) if (INPUT.prot[r.keep[t]] === pi) kp.push(t);
+  const mean = t => { let s = 0, c = 0; for (let a = 0; a < m; a++) { const v = r.Ln[t * m + a]; if (v === v) { s += v; c++; } } return c ? s / c : -Infinity; };
+  kp.sort((a, b) => mean(b) - mean(a)); const show = kp.slice(0, 30);
+  let prec = "";
+  if (show.length) {
+    const vals = show.flatMap(t => Array.from({ length: m }, (_, a) => r.Ln[t * m + a]).filter(v => v === v)), lo = Math.min(...vals), hi = Math.max(...vals);
+    const mg = { l: 52, r: 10, t: 10, b: 60 }, H = 230, { Xc, Y, g } = QC_.catFrame(W, H, mg, cols.map(j => sLabel(j)), lo - .3, hi + .3, "log2 (normalized)", { colors: cols.map(j => sColor(j)), bold: true });
+    let b = g; show.forEach((t, z) => { const ki = r.keep[t], nm = (PR.mod[ki] || PR.seqs[PR.s[ki]]) + "/" + PR.z[ki] + "+", hue = `hsl(${(z * 47) % 360} 55% 45%)`;
+      const pts = []; for (let a = 0; a < m; a++) { const v = r.Ln[t * m + a]; if (v === v) pts.push([Xc(a), Y(v)]); }
+      if (pts.length > 1) b += `<path d="M${pts.map(p => p.map(v => v.toFixed(1)).join(",")).join("L")}" fill="none" stroke="${hue}" stroke-width="1.4" data-tip="${esc(nm)}"/>`;
+      pts.forEach(p => b += `<circle cx="${p[0]}" cy="${p[1]}" r="2.5" fill="${hue}" data-tip="${esc(nm)}"/>`); });
+    prec = QC_.svg(W, H, b);
+  }
+  el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>
+      <button class="btn" id="starbtn" style="margin-left:auto" title="Starred proteins are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button></h4>
+    <div style="padding:2px 10px 6px">${esc(q.desc)} · <i>${esc(q.org)}</i>${addedWhy(pi) ? ` · <b style="color:#8e44ad">${esc(addedWhy(pi))}</b>` : ""} · ${r.prot.np[i]} precursors used</div>
+    <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">Grey bars: no measured precursor in that sample.</div>
+    ${prec ? `<h4 style="border-top:1px solid #ddd">Precursors (${show.length}${kp.length > show.length ? ` most intense of ${kp.length}` : ""})</h4>${prec}` : ""}</div>`;
+  $("#starbtn").onclick = () => { const s = starred(); s.has(pi) ? s.delete(pi) : s.add(pi); st.stars = [...s]; st.cmpProt = pi; persist(); render(); };
+}
+
+/* ---------- the proteins table: search, filter, sort, stars ---------- */
+function cmpTable(box, r, k) {
+  const c = r.comps[k], x = cmpExtra(r, k), rows = r.prot.rows, stars = starred(), f = st.cmpFilter || "called", q = (st.cmpQ || "").toLowerCase();
+  let ids = []; for (let i = 0; i < rows.length; i++) {
+    const pi = rows[i];
+    if (f === "called" && !c.call[i]) continue; if (f === "up" && c.call[i] <= 0) continue; if (f === "down" && c.call[i] >= 0) continue;
+    if (f === "tested" && !c.keepMF[i]) continue; if (f === "starred" && !stars.has(pi)) continue; if (f === "flagged" && !addedWhy(pi)) continue;
+    if (q && !`${P[pi].gene} ${P[pi].g} ${P[pi].n} ${P[pi].desc}`.toLowerCase().includes(q)) continue;
+    ids.push(i); }
+  const key = st.cmpSort || "p", dir = st.cmpDir || 1, val = { p: i => c.p[i], fc: i => Math.abs(c.fc[i]), gene: i => P[rows[i]].gene || P[rows[i]].acc, padj: i => c.padj[i], mf: i => c.mf[i], np: i => r.prot.np[i] }[key];
+  ids.sort((a, b) => { const va = val(a), vb = val(b); if (typeof va === "string") return dir * va.localeCompare(vb); return dir * ((va === va ? va : Infinity) - (vb === vb ? vb : Infinity)); });
+  const pg = Math.min(st.cmpPage || 0, Math.max(0, Math.ceil(ids.length / 100) - 1)), page = ids.slice(pg * 100, pg * 100 + 100);
+  const th = (k2, l, t) => `<th data-csort="${k2}" style="cursor:pointer" title="${t || "sort"}">${l}${key === k2 ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`;
+  box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
+  box.innerHTML = `<div class="card" style="flex:1.4;min-width:560px"><h4>Proteins: ${esc(compName(st.proc.stats.comps[k]))}</h4>
+    <div class="acts" style="padding:4px 10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <select id="cmpf">${Object.entries({ called: "Called (up or down)", up: "Up", down: "Down", tested: "All tested", all: "All", starred: "Starred", flagged: "Added material" }).map(([v, l]) => `<option value="${v}" ${v === f ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <input id="cmpq" value="${esc(st.cmpQ || "")}" placeholder="search gene, accession, description" style="width:240px">
+      <span class="ev">${ids.length.toLocaleString()} proteins</span>
+      <span style="margin-left:auto">${pg > 0 ? `<button class="btn" data-cpage="${pg - 1}">‹</button>` : ""} page ${pg + 1} of ${Math.max(1, Math.ceil(ids.length / 100))} ${(pg + 1) * 100 < ids.length ? `<button class="btn" data-cpage="${pg + 1}">›</button>` : ""}</span></div>
+    <div style="max-height:calc(100vh - 290px);overflow:auto"><table class="grid" style="width:100%"><tr><th>★</th>${th("gene", "Gene")}<th>Protein group</th><th>Description</th>${th("np", "Prec.", "precursors used")}${th("fc", "FC", "sort by the size of the fold change")}${th("p", "p")}${th("padj", "BH p")}${th("mf", "MF", "missing factor")}<th>Call</th><th>Note</th></tr>
+    ${page.map(i => { const pi = rows[i]; return `<tr data-cprot="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td data-cstar="${pi}" style="color:#d35400">${stars.has(pi) ? "★" : "☆"}</td><td><b>${esc(P[pi].gene)}</b></td><td>${esc(P[pi].g)}</td><td>${esc(P[pi].desc)}</td>
+      <td class="num">${r.prot.np[i]}</td><td class="num">${fmtFC(c.fc[i])}</td><td class="num">${fmtP(c.p[i])}</td><td class="num">${fmtP(c.padj[i])}</td><td class="num">${fmt(c.mf[i], 2)}</td><td>${callTxt(c.call[i])}</td>
+      <td class="ev">${[addedWhy(pi), x.onoff[i] ? "one side only" : ""].filter(Boolean).map(esc).join("; ")}</td></tr>`; }).join("")}</table></div></div>
+    <div id="cmpprot" style="flex:1;min-width:380px"></div>`;
+  $("#cmpf").onchange = e => { st.cmpFilter = e.target.value; st.cmpPage = 0; render(); };
+  $("#cmpq").oninput = e => { clearTimeout(cmpTable.t); cmpTable.t = setTimeout(() => { st.cmpQ = e.target.value; st.cmpPage = 0; render(); const el = $("#cmpq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300); };
+  $$("[data-csort]", box).forEach(el => el.onclick = () => { const k2 = el.dataset.csort; st.cmpDir = st.cmpSort === k2 ? -(st.cmpDir || 1) : (k2 === "fc" || k2 === "mf" || k2 === "np" ? -1 : 1); st.cmpSort = k2; render(); });
+  $$("[data-cpage]", box).forEach(el => el.onclick = () => { st.cmpPage = +el.dataset.cpage; render(); });
+  $$("[data-cstar]", box).forEach(el => el.onclick = e => { e.stopPropagation(); const pi = +el.dataset.cstar, s = starred(); s.has(pi) ? s.delete(pi) : s.add(pi); st.stars = [...s]; persist(); render(); });
+  $$("[data-cprot]", box).forEach(el => el.onclick = () => { st.cmpProt = +el.dataset.cprot; render(); });
+  protPanel($("#cmpprot"), r, k);
+}
+
+/* ---------- heatmap: z-scores of the chosen proteins, rows and samples clustered (average linkage) ---------- */
+function hclustOrder(n, dist) {   // average-linkage agglomerative clustering; returns the leaf order
+  const D = Array.from({ length: n }, (_, i) => Float64Array.from({ length: n }, (_, j) => i === j ? 0 : dist(i, j)));
+  const size = new Array(n).fill(1), members = Array.from({ length: n }, (_, i) => [i]), alive = new Set(Array.from({ length: n }, (_, i) => i));
+  while (alive.size > 1) {
+    let a = -1, b = -1, best = Infinity; const al = [...alive];
+    for (let x = 0; x < al.length; x++) for (let y = x + 1; y < al.length; y++) { const d = D[al[x]][al[y]]; if (d < best) { best = d; a = al[x]; b = al[y]; } }
+    for (const c of alive) if (c !== a && c !== b) { const d = (D[a][c] * size[a] + D[b][c] * size[b]) / (size[a] + size[b]); D[a][c] = D[c][a] = d; }
+    members[a] = members[a].concat(members[b]); size[a] += size[b]; alive.delete(b);
+  }
+  return members[[...alive][0]] || [];
+}
+function cmpHeatmap(box, r, k) {
+  const c = r.comps[k], x = cmpExtra(r, k), rows = r.prot.rows, m = INPUT.m, stars = starred(), mode = st.hmRows || "this", scope = st.hmCols || "comp";
+  let ids = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (mode === "this" && !c.call[i]) continue;
+    if (mode === "any" && !(r.comps || []).some(cc => cc && cc.call[i])) continue;
+    if (mode === "starred" && !stars.has(rows[i])) continue; ids.push(i); }
+  ids.sort((a, b) => c.p[a] - c.p[b]); const capped = ids.length > 400; ids = ids.slice(0, 400);
+  const cols = scope === "comp" ? [...x.nc, ...x.dc] : Array.from({ length: m }, (_, a) => a).filter(a => st.showSPQC || !INPUT.groups.find(g => g.cols.includes(a))?.spqc);
+  const Z = ids.map(i => { const v = cols.map(a => r.prot.M[i * m + a]), f = v.filter(t => t === t), mu = QS.mean(f), sd = QS.sd(f) || 1; return v.map(t => t === t ? (t - mu) / sd : NaN); });
+  const rd = (p, q) => { let s = 0, n = 0; for (let j = 0; j < cols.length; j++) { const d = Z[p][j] - Z[q][j]; if (d === d) { s += d * d; n++; } } return n ? Math.sqrt(s / n) : 9; };
+  const cd = (p, q) => { let s = 0, n = 0; for (let t = 0; t < ids.length; t++) { const d = Z[t][p] - Z[t][q]; if (d === d) { s += d * d; n++; } } return n ? Math.sqrt(s / n) : 9; };
+  const ro = ids.length > 1 ? hclustOrder(ids.length, rd) : ids.map((_, t) => t), co = cols.length > 1 && ids.length > 1 ? hclustOrder(cols.length, cd) : cols.map((_, t) => t);
+  const W = Math.min(1100, box.clientWidth - 30), lab = 130, top = 90, cw = Math.max(10, Math.min(46, (W - lab - 20) / cols.length)), ch = ids.length ? Math.max(2, Math.min(14, 620 / ids.length)) : 10;
+  const col = z => { if (z !== z) return "#eee"; const t = Math.max(-1, Math.min(1, z / 2.5)), a = t > 0 ? [192, 57, 43] : [44, 111, 187], w = Math.abs(t); return `rgb(${[0, 1, 2].map(i => Math.round(255 + (a[i] - 255) * w))})`; };
+  let b = "";
+  co.forEach((cj, xj) => { const a = cols[cj]; b += `<text transform="translate(${lab + (xj + .6) * cw} ${top - 5}) rotate(-55)" class="lab" style="fill:${sColor(INPUT.cols[a])}">${esc(sLabel(INPUT.cols[a]))}</text>`; });
+  ro.forEach((t, y) => { const i = ids[t], pi = rows[i];
+    if (ch >= 9) b += `<text x="${lab - 4}" y="${top + y * ch + ch * .8}" text-anchor="end" class="lab" style="cursor:pointer" data-hprot="${pi}">${stars.has(pi) ? "★ " : ""}${esc(P[pi].gene || P[pi].acc)}</text>`;
+    co.forEach((cj, xj) => { const a = cols[cj], z = Z[t][cj];
+      b += `<rect x="${lab + xj * cw}" y="${top + y * ch}" width="${cw - .5}" height="${Math.max(1, ch - .3)}" fill="${col(z)}" data-hprot="${pi}" style="cursor:pointer" data-tip="<b>${esc(P[pi].gene || P[pi].acc)}</b> · ${esc(sLabel(INPUT.cols[a]))}<br>z ${fmt(z, 2)} · log2 ${fmt(r.prot.M[i * m + a], 2)}${r.meas[i * m + a] ? "" : "<br><i>not measured</i>"}"/>`; }); });
+  const H = top + ro.length * ch + 30;
+  box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
+  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Heatmap<span class="help" data-tip="z-score of the processed log2 value per protein (row) across the samples shown; rows and samples are ordered by average-linkage clustering. Red above the protein's mean, blue below; grey = no value.">?</span></h4>
+    <div class="acts" style="padding:4px 10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Proteins
+      <select id="hmrows">${Object.entries({ this: "called in this comparison", any: "called in any comparison", starred: "starred" }).map(([v, l]) => `<option value="${v}" ${v === mode ? "selected" : ""}>${l}</option>`).join("")}</select>
+      Samples <select id="hmcols"><option value="comp" ${scope === "comp" ? "selected" : ""}>this comparison's</option><option value="all" ${scope === "all" ? "selected" : ""}>all${st.showSPQC ? " (with SPQC)" : ""}</option></select>
+      <span class="ev">${ids.length.toLocaleString()} proteins${capped ? " (the 400 with the lowest p)" : ""}</span></div>
+    ${ids.length ? QC_.svg(W, H, b) : `<div class="empty">No proteins to show.</div>`}</div><div id="cmpprot" style="flex:1;min-width:380px"></div>`;
+  $("#hmrows").onchange = e => { st.hmRows = e.target.value; render(); };
+  $("#hmcols").onchange = e => { st.hmCols = e.target.value; render(); };
+  $$("[data-hprot]", box).forEach(el => el.onclick = () => { st.cmpProt = +el.dataset.hprot; render(); });
+  if (box.clientWidth - W > 420) protPanel($("#cmpprot"), r, k);
+}
+
+/* ---------- Venn: the called proteins of 2 or 3 comparisons ---------- */
+function cmpVenn(box, r, k) {
+  const applied = st.proc.stats.comps || [], ok = applied.map((_, kk) => kk).filter(kk => r.comps[kk]);
+  let selV = (st.vennSel || []).filter(kk => ok.includes(kk)); if (selV.length < 2) selV = ok.slice(0, 3);
+  const dir = st.vennDir || "any", rows = r.prot.rows;
+  const setOf = kk => { const c = r.comps[kk], s = new Set(); for (let i = 0; i < rows.length; i++) if (dir === "up" ? c.call[i] > 0 : dir === "down" ? c.call[i] < 0 : c.call[i]) s.add(i); return s; };
+  const picks = `<div class="acts" style="padding:4px 10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">${ok.map(kk => `<label><input type="checkbox" data-vsel="${kk}" ${selV.includes(kk) ? "checked" : ""}> ${esc(compName(applied[kk]))}</label>`).join("")}
+    <select id="vdir">${Object.entries({ any: "up or down", up: "up", down: "down" }).map(([v, l]) => `<option value="${v}" ${v === dir ? "selected" : ""}>${l}</option>`).join("")}</select></div>`;
+  box.style.display = "block";
+  if (selV.length < 2) { box.innerHTML = `<div class="card"><h4>Venn</h4>${picks}<div class="empty">The Venn needs at least two usable comparisons.</div></div>`; bindVenn(box, selV); return; }
+  selV = selV.slice(0, 3); const S = selV.map(setOf), all = new Set(S.flatMap(s => [...s])), region = i => S.map(s => s.has(i) ? 1 : 0).join("");
+  const counts = {}; for (const i of all) { const key = region(i); counts[key] = (counts[key] || 0) + 1; }
+  const W = 560, H = selV.length === 2 ? 330 : 470, R0 = 125, cs = ["#257de0", "#f47230", "#2e9d2e"];
+  const ctr = selV.length === 2 ? [[210, 165], [350, 165]] : [[215, 165], [345, 165], [280, 280]];
+  const pos = selV.length === 2 ? { "10": [150, 170], "01": [410, 170], "11": [280, 170] }
+    : { "100": [160, 130], "010": [400, 130], "001": [280, 360], "110": [280, 115], "101": [200, 260], "011": [360, 260], "111": [280, 205] };
+  let b = ctr.map(([cx, cy], t) => `<circle cx="${cx}" cy="${cy}" r="${R0}" fill="${cs[t]}" fill-opacity=".14" stroke="${cs[t]}" stroke-width="2"/>`).join("");
+  b += selV.map((kk, t) => { const [cx, cy] = ctr[t], ty = selV.length === 3 && t === 2 ? cy + R0 + 18 : cy - R0 - 8; return `<text x="${cx}" y="${ty}" text-anchor="middle" style="font-weight:bold;fill:${cs[t]}">${esc(compName(applied[kk]))} (${S[t].size})</text>`; }).join("");
+  b += Object.entries(pos).map(([key, [x0, y0]]) => `<text x="${x0}" y="${y0}" text-anchor="middle" data-vreg="${key}" style="font-size:18px;cursor:pointer;font-weight:${st.vennReg === key ? "bold" : "normal"};text-decoration:${st.vennReg === key ? "underline" : "none"}" data-tip="click for the list">${counts[key] || 0}</text>`).join("");
+  const reg = st.vennReg && st.vennReg.length === selV.length ? st.vennReg : null, list = reg ? [...all].filter(i => region(i) === reg) : [];
+  const tbl = reg ? `<h4 style="border-top:1px solid #ddd">${list.length} proteins: ${selV.map((kk, t) => (reg[t] === "1" ? "in " : "not in ") + compName(applied[kk])).map(esc).join(", ")}</h4>
+    <div style="max-height:320px;overflow:auto"><table class="grid" style="width:100%"><tr><th>Gene</th><th>Protein group</th><th>Description</th>${selV.map(kk => `<th>FC ${esc(compName(applied[kk]))}</th>`).join("")}</tr>
+    ${list.slice(0, 500).map(i => `<tr data-cprot="${rows[i]}" style="cursor:pointer"><td><b>${esc(P[rows[i]].gene)}</b></td><td>${esc(P[rows[i]].g)}</td><td>${esc(P[rows[i]].desc)}</td>${selV.map(kk => `<td class="num">${fmtFC(r.comps[kk].fc[i])}</td>`).join("")}</tr>`).join("")}</table></div>` : `<div class="plotnote">Click a number for its proteins.</div>`;
+  box.innerHTML = `<div class="card" style="width:${W + 260}px"><h4>Venn: proteins called (${dir === "any" ? "up or down" : dir})<span class="help" data-tip="Proteins called in each comparison with the current cutoffs. Up to three comparisons.">?</span></h4>${picks}${QC_.svg(W, H, b)}${tbl}</div>`;
+  bindVenn(box, selV);
+  $$("[data-vreg]", box).forEach(el => el.onclick = () => { st.vennReg = el.dataset.vreg; render(); });
+  $$("[data-cprot]", box).forEach(el => el.onclick = () => { st.cmpProt = +el.dataset.cprot; st.cmpTab = "volcano"; render(); });
+}
+function bindVenn(box, selV) {
+  $$("[data-vsel]", box).forEach(el => el.onchange = () => { const kk = +el.dataset.vsel; let s = selV.filter(x => x !== kk); if (el.checked) s.push(kk); st.vennSel = s.sort((a, b) => a - b).slice(0, 3); st.vennReg = null; render(); });
+  if ($("#vdir")) $("#vdir").onchange = e => { st.vennDir = e.target.value; st.vennReg = null; render(); };
+}

@@ -35,8 +35,7 @@ html, body { margin: 0; height: 100%; background: var(--win); }
 .navbtn svg { width: 46px; height: 38px; }
 .navbtn:hover { border-color: #7aaee0; }
 .navbtn.active { background: linear-gradient(#d7e9fb, #b5d5f5); border-color: #3d85c6; }
-#dashboard { margin-top: auto; background: var(--dash); border: 1px solid #7fbfd0; padding: 5px; font-size: 11px; line-height: 1.35; }
-#dashboard b { font-size: 12px; }
+#tbstats { font-size: 11px; color: #666; white-space: nowrap; padding-right: 6px; cursor: default; }
 #views { flex: 1; min-width: 0; position: relative; }
 .view { position: absolute; inset: 0; display: none; flex-direction: column; padding: 4px; gap: 4px; }
 .view.active { display: flex; }
@@ -175,3 +174,11 @@ table.approve td.why { color: var(--text2); font-size: 11px; max-width: 520px; w
 table.strip { min-width: 0; width: 100%; margin: 2px 0; } table.strip td { white-space: nowrap; } table.strip td:first-child { color: var(--text2); cursor: help; }
 .ev { color: var(--text2); font-size: 11px; }
 #procbusy { color: #d39e00; font-weight: 600; }
+
+/* Compare */
+.crow { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid #eee; }
+.crow .cside { flex: 1; display: flex; flex-wrap: wrap; gap: 3px; }
+.crow .cv { color: #666; }
+.gpick { border: 1px solid #ccc; border-left-width: 4px; border-radius: 3px; padding: 0 4px; font-size: 12px; white-space: nowrap; background: #fff; }
+table.cmpsum tr.csel td { background: #e6f0fb; }
+table.cmpsum td, table.cmpsum th { padding: 2px 4px; }

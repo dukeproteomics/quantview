@@ -451,8 +451,10 @@ const QP = (() => {
   }
 
   /* ---------- stats on the protein table ---------- */
-  function stats(p, prot, meas, m, groups) {
-    const gN = groups.find(g => g.name === p.num), gD = groups.find(g => g.name === p.den); if (!gN || !gD || gN === gD) return null;
+  function stats(p, prot, meas, m, groups, cp = { num: [p.num], den: [p.den] }) {   // cp: one comparison; several groups on a side are pooled
+    const nn = [].concat(cp.num), dn = [].concat(cp.den), GN = groups.filter(g => nn.includes(g.name)), GD = groups.filter(g => dn.includes(g.name));
+    if (!GN.length || !GD.length || nn.some(x => dn.includes(x))) return null;
+    const gN = { name: GN.map(g => g.name).join("+"), cols: GN.flatMap(g => g.cols) }, gD = { name: GD.map(g => g.name).join("+"), cols: GD.flatMap(g => g.cols) };
     const nr = prot.rows.length, A = [], B = [], mf = new Float64Array(nr), fc = new Float64Array(nr), cvN = new Float64Array(nr), cvD = new Float64Array(nr);
     const lin = (cols, i) => cols.map(j => prot.M[i * m + j]).filter(v => v === v).map(v => 2 ** v);
     const cv = a => { if (a.length < 2) return NaN; const mu = a.reduce((x, y) => x + y, 0) / a.length; return 100 * Math.sqrt(a.reduce((x, y) => x + (y - mu) ** 2, 0) / (a.length - 1)) / mu; };
@@ -511,12 +513,13 @@ const QP = (() => {
     });
     const { R, meas } = RR;
     t.rollup = T() - t0; t0 = T();
-    const S = stats(P.stats, R, meas, m, groups.filter(g => !g.spqc));
+    const ng = groups.filter(g => !g.spqc), S = stats(P.stats, R, meas, m, ng);
+    const CS = (P.stats.comps || []).map(cp => stats(P.stats, R, meas, m, ng, cp));
     t.stats = T() - t0;
     // copies only: the worker transfers these buffers, the cache keeps its own
     return { keep: Int32Array.from(keep), steps: F.steps, noiseCut: F.noiseCut, noiseAuto: F.noiseAuto, misCut: F.misCut, Lf: Float32Array.from(Lf), Ln: Float32Array.from(N.L),
       Li: Float32Array.from(I.L), imp: Uint8Array.from(I.imp), off: N.off, tmm: N.tmm || null, tmmIn: true, nSubset: subset.length,
-      prot: { rows: Int32Array.from(R.rows), M: Float32Array.from(R.M), np: Int32Array.from(R.np) }, meas: Uint8Array.from(meas), stats: S, t };
+      prot: { rows: Int32Array.from(R.rows), M: Float32Array.from(R.M), np: Int32Array.from(R.np) }, meas: Uint8Array.from(meas), stats: S, comps: CS, t };
   }
   return { run, dukeBins, RRng, qnorm, clowess, lowessFn, tmmFactors, medpolish, maxlfq, ntile, noiseInflection, normalize, impute, rollup, filter };
 })();

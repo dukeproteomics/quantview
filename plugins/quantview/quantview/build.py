@@ -102,7 +102,8 @@ def write_html(data, f32, u16, u8, out_path, keep_results=True):
     html = open(os.path.join(VIEWER, "viewer.html"), encoding="utf-8").read()
     css = open(os.path.join(VIEWER, "viewer.css"), encoding="utf-8").read()
     rd = lambda f: open(os.path.join(VIEWER, f), encoding="utf-8").read()
-    js = "\n".join(rd(f) for f in ("charts.js", "stats.js", "process.js", "engine.js", "viewer.js"))
+    viewer = rd("viewer.js").replace("/*COMPARE*/", rd("compare.js"))   # Compare shares the viewer's scope
+    js = "\n".join([*(rd(f) for f in ("charts.js", "stats.js", "process.js", "engine.js")), viewer])
     worker = "\n".join(rd(f) for f in ("stats.js", "process.js", "worker.js"))   # the processing chain, run off the UI thread
     blob = json.dumps(data, separators=(",", ":")).encode()
     for k, v in {"{{TITLE}}": data["meta"].get("name", ""), "{{DATA}}": _b64gz(blob), "{{F32}}": _b64gz(f32.tobytes()),

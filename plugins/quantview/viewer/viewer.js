@@ -85,7 +85,7 @@ function designChanged() {
   }, 500);
 }
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
+  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
 }
 (location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
   if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
@@ -268,8 +268,10 @@ function dashboard() {
   const pc = C.rows.protein.length, pp = C.rows.peptide.length, pr = C.rows.precursor.length;
   const M = C.M, R = C.R; let miss = 0; for (const i of R) for (const j of C.inc) if (M[i * m + j] !== M[i * m + j]) miss++;
   const ng = new Set(C.inc.map(j => st.design.samples[j].group)).size;
-  $("#dashboard").innerHTML = `<b>${D.meta.name}</b><br>${C.inc.length} samples · ${ng} groups<br>Proteins: <b>${pc.toLocaleString()}</b><br>` +
-    `Peptides: <b>${pp.toLocaleString()}</b><br>Precursors: <b>${pr.toLocaleString()}</b><br>Missing (${st.level}): <b>${fmt(100 * miss / Math.max(1, R.length * C.inc.length), 1)}%</b>`;
+  // one short line in the toolbar (user, 2026-12-09: no info box in the corner); the rest in its tooltip
+  const mp = fmt(100 * miss / Math.max(1, R.length * C.inc.length), 1), el = $("#tbstats");
+  el.innerHTML = `${pc.toLocaleString()} proteins · ${pr.toLocaleString()} precursors · ${mp}% missing`;
+  el.dataset.tip = `<b>${esc(D.meta.name)}</b><br>${C.inc.length} samples in ${ng} groups<br>${pc.toLocaleString()} protein groups · ${pp.toLocaleString()} peptides · ${pr.toLocaleString()} precursors<br>${mp}% of the ${esc(st.level)} values missing (raw, at the q-value cutoff)`;
 }
 /* tooltip */
 const tip = $("#tip");
@@ -621,6 +623,7 @@ function stampNorm(Pp) {   // settings saved before 2026-12-09 had a named subse
     if (o === "adh") n.include.push({ field: "accession", pattern: "P00330" }); }
   if (!Array.isArray(n.include)) n.include = [];
   delete n.tmmFrom;   // TMM is part of Normalize now (user, 2026-12-09), always from measured values
+  if (Pp.stats && !Array.isArray(Pp.stats.comps)) Pp.stats.comps = Pp.stats.num && Pp.stats.den ? [{ num: [Pp.stats.num], den: [Pp.stats.den] }] : [];   // Compare's comparisons
   n.subset = normKey(n); return Pp;
 }
 const MASKS = new Map();
@@ -722,7 +725,8 @@ function procInit() {   // (re)send the input: on load, and when samples, groups
   const gn = INPUT.groups.filter(g => !g.spqc).map(g => g.name);   // keep the comparison valid (in the applied settings and the draft)
   for (const P of [st.proc, st.pdraft].filter(Boolean)) {
     if (!gn.includes(P.stats.num) || !gn.includes(P.stats.den) || P.stats.num === P.stats.den) { P.stats.num = gn[1] || ""; P.stats.den = gn[0] || ""; }
-    if (!INPUT.groups.some(g => g.name === P.filter.cvGroup)) P.filter.cvGroup = (INPUT.groups.find(g => g.spqc) || {}).name || ""; }
+    if (!INPUT.groups.some(g => g.name === P.filter.cvGroup)) P.filter.cvGroup = (INPUT.groups.find(g => g.spqc) || {}).name || "";
+    P.stats.comps = (P.stats.comps || []).map(c => ({ num: [].concat(c.num).filter(g => gn.includes(g)), den: [].concat(c.den).filter(g => gn.includes(g)) })); }
   procRun(); if (PROC.pin) procRun(PROC.pin.params, "A");
 }
 let runTimer = null;
@@ -741,7 +745,7 @@ function onResult(e) {
   if (d.tag === "A") { if (PROC.pin) PROC.pin.res = r; }
   else { if (d.id !== PROC.latest) return; PROC.res = r; PROC.busy = false; logRun(r); }
   if (st.stage === "proc" && d.tag !== "A") recalc();
-  if (st.view === "process" || (st.view === "qc" && st.stage === "proc")) render(); else dashboard();
+  if (st.view === "process" || st.view === "compare" || (st.view === "qc" && st.stage === "proc")) render(); else dashboard();
 }
 /* ---------- checks on every applied run (user, 2026-12-09: "the code does the heavy lifting, Claude monitors"): shown under the
    effect strip and, with the engine, appended to <file>.log.jsonl next to the .html, which Claude reads while the analyst works ---------- */
@@ -759,6 +763,7 @@ function runChecks(r, Pp) {
   if (M.imputed > 20) w.push(`${fmt(M.imputed, 1)}% of the values are imputed.`);
   if (M.missing > 30) w.push(`${fmt(M.missing, 1)}% of the values are still missing.`);
   if (r.stats && !(M.up + M.down)) w.push(`No protein passes the cutoffs in ${M.comp}.`);
+  w.push(...compareChecks(r, Pp));
   return w;
 }
 let LOGGED = null;
@@ -770,6 +775,7 @@ function logRun(r) {
   const entry = { time: new Date().toISOString(), changed, settings: { filters: on, norm: P0.norm.method, factorsFrom: normSummary(P0.norm).replace(/<[^>]+>/g, ""),
       impute: P0.impute.method, rollup: P0.rollup.method, test: P0.stats.test, cut: { fc: P0.stats.fc, p: P0.stats.p, adj: P0.stats.adj, mf: P0.stats.mf } },
     results: { ...r.metrics, cv: Object.fromEntries(Object.entries(r.metrics.cv).map(([g, v]) => [g, +v.toFixed(2)])), steps: (r.steps || []).map(x => `${x.name}: -${x.removed ?? x.cells ?? 0}`), ms: r.t },
+    comparisons: (P0.stats.comps || []).map((cp, k) => { const c = r.comps?.[k]; return c ? { name: compName(cp), tested: c.tested, up: c.up, down: c.down, bh: c.upA + c.downA } : { name: compName(cp), usable: false }; }),
     warnings: r.checks };
   fetch("api/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(entry) }).catch(() => { });
 }
@@ -833,6 +839,7 @@ function deltaCell(a, b, key, better) {
 }
 function diffParams(a, b) {   // what differs between A and the current settings, in words
   const out = []; for (const s of ["filter", "norm", "impute", "rollup", "stats"]) for (const k in b[s]) { if (s === "norm" && (k === "exclude" || k === "include")) continue;
+    if (s === "stats" && k === "comps") { const f = P0 => (P0.stats.comps || []).map(compName).join("; ") || "none"; if (f(a) !== f(b)) out.push(`comparisons: ${f(a)} → ${f(b)}`); continue; }
     if (JSON.stringify(a[s][k]) !== JSON.stringify(b[s][k])) out.push(s === "norm" && k === "subset" ? `normalization precursors: ${normSummary(a.norm)} → ${normSummary(b.norm)}` : `${s}.${k}: ${a[s][k]} → ${b[s][k]}`); }
   return out;
 }
@@ -1242,7 +1249,7 @@ function savedBanner() {
   return `<div class="yellowbox small"><b>Saved in this file</b> on ${esc(s.time)}: ${what}.${sameAsSaved() ? " These are the current settings." : ` <button class="btn" data-act="saved-restore">${ENGINE ? "Restore the saved settings" : "Back to the saved results"}</button>`}</div>`;
 }
 async function saveMyDefaults() {
-  const d = JSON.parse(JSON.stringify(pdraft())); delete d.stats.num; delete d.stats.den; delete d.norm.subset; delete d.filter.cvGroup;   // the comparison and the CV group belong to the experiment
+  const d = JSON.parse(JSON.stringify(pdraft())); delete d.stats.num; delete d.stats.den; delete d.stats.comps; delete d.norm.subset; delete d.filter.cvGroup;   // the comparison and the CV group belong to the experiment
   if (!ENGINE) { UDEF = { ...(UDEF || {}), proc: d, saved: new Date().toLocaleString() }; localStorage.setItem("quantview:defaults", JSON.stringify(UDEF));
     $("#statusbar").textContent = "Saved these settings as your defaults in this browser (with the QuantView engine they are saved for your computer account)."; render(); return; }
   $("#statusbar").textContent = "Saving your defaults" + (PROC.busy ? " (after the calculation that is running)…" : "…");
@@ -1292,8 +1299,6 @@ function procAction(a) {
   if (a.startsWith("use:")) { const [, step, mk] = a.split(":"); editProc(d => { d[step].method = mk; coupleLimpa(d, step); }); return true; }
 }
 
-function renderCompare() { soon("view-compare", "Compare (phase 3)", `<p>Comparisons from the design matrix in Organize, moderated t-test by default (t-test, permutation; Benjamini-Hochberg),
-  volcano (green: significant after correction, yellow: uncorrected only), scatter, heatmap, Venn and the protein view; imputed values in (parentheses); stars shared by every view.</p>`); }
 function renderPublish() { soon("view-publish", "Publish (phase 4)", `<p>Methods text written from the settings actually used, the parameter tree, Excel exports and the session file.</p>`); }
 
 /* ---------- exports, help ---------- */
@@ -1332,6 +1337,7 @@ function glossaryDialog() {
 }
 function aboutDialog() { modal("About QuantView", `<p>QuantView ${esc(D.meta.version)} · built ${esc(D.meta.built)} from ${esc(D.meta.report)}.</p><p>A Scaffold-style viewer for quantitative DIA proteomics, Duke Proteomics.</p>`); }
 
+/*COMPARE*/
 window.addEventListener("resize", () => { clearTimeout(window._rs); window._rs = setTimeout(render, 150); });
 recalc();
 show(st.view);

@@ -6,7 +6,7 @@ See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings
 |---|---|---|
 | 1 | Skeleton: builder (`python3 -m quantview new / build`), data packing, viewer chrome; Load, Organize, QC views on 11488 | first version built 2026-12-08, waiting for user review |
 | 2 | Live processing chain (filter, normalize, impute, rollup) in a worker; before/after; downstream-effect strip; A/B compare | first version built 2026-12-08, waiting for user review |
-| 3 | Comparisons, tests, volcano / scatter / heatmap / Venn, protein view | |
+| 3 | Comparisons, tests, volcano / scatter / heatmap / Venn, protein view | first version built 2026-12-09 (no scatter yet), waiting for user review |
 | 2b | R engine: processing in R (filter, normalize incl. vsn, impute, rollup, stats, limpa), page = interface | built 2026-12-08, waiting for user review |
 | 4 | Peptide / PTM level, Publish, Claude recommendations, LIMS sample sheet, sessions | results saved into the file: built 2026-12-08 |
 
@@ -97,3 +97,9 @@ at Normalize, TMM from measured values only; tmmFrom removed. 11504 (added mater
 measured-values option (51C_1 x1.544 = SL x1.256 x TMM x1.229), R = JS.
 Accept button on every step and clearer impute names (user, 2026-12-09: "None is still a choice"): st.accepted[step] = signature
 of the applied settings up to that step + design; logged to the run log.
+
+## Compare, first version (2026-12-09)
+Comparisons in stats.comps (pooled sides, DPDP rules: SPQC not tested, calls on raw p unless BH chosen, MF filter, flagged not
+removed), computed with the chain (R and JS). Views: volcano, proteins, heatmap, Venn, protein view; code checks per comparison
+(raw-p calls with no BH, flagged calls leaning one way, many one-side calls). 11504 55Ex v 51C (limpa): 6,987 tested, 999 up /
+347 down, 1,186 BH; check: 7 flagged calls, all down. Swap gives the mirror. Corner info box replaced by a toolbar line.

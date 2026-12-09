@@ -239,10 +239,12 @@ qv_rollup <- function(p, L, prot, dp = NULL) {
 }
 
 # ---------------------------------------------------------------- statistics (2 groups; FC from linear means, the DPDP rule)
-qv_stats <- function(p, R, meas, groups, dpc_fit = NULL) {
-  gN <- Filter(function(g) g$name == p$num, groups); gD <- Filter(function(g) g$name == p$den, groups)
-  if (!length(gN) || !length(gD) || p$num == p$den) return(NULL)
-  nc <- gN[[1]]$cols; dc <- gD[[1]]$cols; M <- R$M
+# cp: one comparison, list(num = group names, den = group names); several groups on one side are pooled (DPDP). Default: p$num v p$den
+qv_stats <- function(p, R, meas, groups, cp = list(num = list(p$num), den = list(p$den))) {
+  nn <- unlist(cp$num); dn <- unlist(cp$den)
+  gN <- Filter(function(g) g$name %in% nn, groups); gD <- Filter(function(g) g$name %in% dn, groups)
+  if (!length(gN) || !length(gD) || length(intersect(nn, dn))) return(NULL)
+  nc <- unlist(lapply(gN, `[[`, "cols")); dc <- unlist(lapply(gD, `[[`, "cols")); M <- R$M
   lin_mean <- function(cc) rowMeans(2^M[, cc, drop = FALSE], na.rm = TRUE)
   ratio <- lin_mean(nc) / lin_mean(dc); fc <- ifelse(ratio >= 1, ratio, -1 / ratio)
   cvf <- function(cc) { X <- 2^M[, cc, drop = FALSE]; k <- rowSums(!is.na(X)); v <- 100 * rowSds(X, na.rm = TRUE) / rowMeans(X, na.rm = TRUE); v[k < 2] <- NA; v }
@@ -266,7 +268,7 @@ qv_stats <- function(p, R, meas, groups, dpc_fit = NULL) {
   sig <- keep_mf & (pp <= p$p) %in% TRUE
   call <- integer(length(fc)); call[sig & fc >= p$fc] <- 1L; call[sig & fc <= -p$fc] <- -1L
   sa <- keep_mf & (padj <= p$p) %in% TRUE & abs(fc) >= p$fc
-  list(num = p$num, den = p$den, test = test, fc = fc, p = pv, padj = padj, mf = mf, keepMF = keep_mf, call = call,
+  list(num = paste(vapply(gN, `[[`, "", "name"), collapse = "+"), den = paste(vapply(gD, `[[`, "", "name"), collapse = "+"), test = test, fc = fc, p = pv, padj = padj, mf = mf, keepMF = keep_mf, call = call,
        up = sum(call == 1), down = sum(call == -1), upA = sum(sa & fc > 0), downA = sum(sa & fc < 0), cvN = cvf(nc), cvD = cvf(dc), tested = sum(keep_mf))
 }
 
@@ -304,7 +306,9 @@ qv_run <- function(inp, P) {
     meas <- rowsum(1L * !is.na(Lf), protK)[as.character(R$rows), , drop = FALSE] > 0
     list(R = R, meas = unname(meas), dpc = if (is.null(dp)) NULL else unname(dp$dpc)) })
   R <- RR$R; lap("rollup")
-  S <- qv_stats(P$stats, R, RR$meas, Filter(function(g) !g$spqc, groups)); lap("stats")
+  ng <- Filter(function(g) !g$spqc, groups)
+  S <- qv_stats(P$stats, R, RR$meas, ng)   # the preview comparison (Process)
+  CS <- lapply(P$stats$comps, function(cp) qv_stats(P$stats, R, RR$meas, ng, cp)); lap("stats")   # Compare: every comparison
   list(keep = keep, steps = F$steps, noiseCut = F$noiseCut, noiseAuto = F$noiseAuto, misCut = F$misCut, Lf = Lf, Ln = N$L, Li = I$L,
-       imp = I$imp, off = N$off, tmm = N$tmm, tmmIn = TRUE, nSubset = length(sub), prot = R, meas = RR$meas, dpc = RR$dpc, stats = S, t = tm)
+       imp = I$imp, off = N$off, tmm = N$tmm, tmmIn = TRUE, nSubset = length(sub), prot = R, meas = RR$meas, dpc = RR$dpc, stats = S, comps = CS, t = tm)
 }

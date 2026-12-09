@@ -34,6 +34,8 @@ const QW = (() => {
     const r = { ...h, keep: b.keep, Lf: b.Lf, Ln: b.Ln, Li: b.Li, imp: b.imp, meas: b.meas,
       prot: { rows: b["prot.rows"], M: b["prot.M"], np: b["prot.np"], se: b["prot.se"] || null }, stats: null };
     if (h.stats) r.stats = { ...h.stats, fc: b["stats.fc"], p: b["stats.p"], padj: b["stats.padj"], mf: b["stats.mf"], cvN: b["stats.cvN"], cvD: b["stats.cvD"], keepMF: b["stats.keepMF"], call: b["stats.call"] };
+    r.comps = (h.comps || []).map((c, k) => !c || c.valid === false ? null : { ...c, fc: b[`c${k}.fc`], p: b[`c${k}.p`], padj: b[`c${k}.padj`], mf: b[`c${k}.mf`],
+      cvN: b[`c${k}.cvN`], cvD: b[`c${k}.cvD`], keepMF: b[`c${k}.keepMF`], call: b[`c${k}.call`] });
     for (const k of ["off", "tmm", "dpc"]) if (r[k] != null && !Array.isArray(r[k])) r[k] = [r[k]];
     r.steps = r.steps || [];
     return r;

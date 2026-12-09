@@ -70,5 +70,10 @@ wire_result <- function(r, extra = list(), compact = FALSE) {   # compact: precu
     for (k in c("fc", "p", "padj", "mf", "cvN", "cvD")) bl[[paste0("stats.", k)]] <- list(type = "f64", data = s[[k]])
     bl$stats.keepMF <- list(type = "u8", data = 1L * s$keepMF); bl$stats.call <- list(type = "i8", data = s$call)
   }
+  hdr$comps <- lapply(seq_along(r$comps), function(k) { c <- r$comps[[k]]   # Compare: one entry per comparison (valid = FALSE: groups not usable)
+    if (is.null(c)) return(list(valid = FALSE))
+    for (x in c("fc", "p", "padj", "mf", "cvN", "cvD")) bl[[sprintf("c%d.%s", k - 1, x)]] <<- list(type = "f64", data = c[[x]])
+    bl[[sprintf("c%d.keepMF", k - 1)]] <<- list(type = "u8", data = 1L * c$keepMF); bl[[sprintf("c%d.call", k - 1)]] <<- list(type = "i8", data = c$call)
+    c(c[c("num", "den", "test", "up", "down", "upA", "downA", "tested")], list(valid = TRUE)) })
   wire_pack(hdr, bl)
 }
