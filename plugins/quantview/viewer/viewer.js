@@ -620,6 +620,7 @@ function stampNorm(Pp) {   // settings saved before 2026-12-09 had a named subse
     if (o === "old") n.exclude.push({ field: "description", pattern: "trypsin|keratin|casein" });
     if (o === "adh") n.include.push({ field: "accession", pattern: "P00330" }); }
   if (!Array.isArray(n.include)) n.include = [];
+  delete n.tmmFrom;   // TMM is part of Normalize now (user, 2026-12-09), always from measured values
   n.subset = normKey(n); return Pp;
 }
 const MASKS = new Map();
@@ -668,7 +669,7 @@ function filterOff() {
 function startProc() {
   const gs = st.design.groups.filter(g => !g.spqc && st.design.samples.some(s => s.group === g.name && s.include));
   const ptm = ptmRun();
-  return { filter: filterOff(), norm: { method: "sltmm", exclude: [], include: ptm ? [{ field: "modification", pattern: ptm.pattern, label: `${ptm.name} precursors` }] : [], tmmFrom: "measured" },
+  return { filter: filterOff(), norm: { method: "sltmm", exclude: [], include: ptm ? [{ field: "modification", pattern: ptm.pattern, label: `${ptm.name} precursors` }] : [] },
     impute: { method: ENGINE ? "limpa" : "perseus", missCut: 50, bottomX: 2, shift: 1.8, width: 0.3 },
     rollup: { method: ENGINE ? "limpa" : "sum", topn: 3, maxlfqScale: false },
     stats: { num: gs[1]?.name || "", den: gs[0]?.name || "", test: ENGINE ? "dpcde" : "welch", fc: 1.5, p: 0.05, adj: false, mf: 0.6 } };
@@ -990,7 +991,7 @@ function renderProcess() {
     stepCard("norm", "2. Normalize", esc(NORMS[p.norm.method]) + notApplied("norm"), `
       <div class="fgrid"><label>Method</label><span>${sel("norm.method", NORMS, p.norm.method)}</span>
       <label>Factors from</label><span>${normSummary(p.norm)} <button class="btn" data-act="nsub">Choose…</button></span>
-      ${p.norm.method === "sltmm" ? `<label>TMM factors</label><span>${sel("norm.tmmFrom", { measured: "measured values (pipeline)", imputed: "imputed table (app)" }, p.norm.tmmFrom)}</span>` : ""}</div>
+</div>
       <button class="btn" data-act="bench:norm">Compare all methods</button> <span class="ev">${PROC.benchBusy === "norm" ? "running…" : ""}</span>${applyBar("norm")}`),
     stepCard("impute", "3. Impute", esc(IMPS[p.impute.method]) + notApplied("impute"), `
       <div class="fgrid"><label>Method</label><span>${sel("impute.method", IMPS, p.impute.method)}</span>
@@ -1066,8 +1067,8 @@ function procPlots(box, r, A) {
     const nk = r.keep.length;
     html += card("Before: filtered, log2", QC_.boxes(W, 260, boxesOf(r.Lf, nk), "log2 intensity"), "", W + 2);
     html += both(x => QC_.boxes(W, 260, boxesOf(x.Ln, x.keep.length), "log2 intensity"), x => `After: ${esc(NORMS[x.params.norm.method])}`, "");
-    html += both(x => QC_.bars(W, 220, Array.from({ length: k }, (_, a) => { const f = 2 ** -(x.off[a] || 0) * (x.tmm ? 1 / x.tmm[a] : 1);
-      return { label: lab(a), color: col(a), segs: [{ v: f }], tip: `<b>${esc(lab(a))}</b><br>factor ×${fmt(f, 3)}${x.tmm ? `<br>TMM after imputation ×${fmt(1 / x.tmm[a], 3)}` : ""}` }; }), "factor", { hline: 1, label: (s, a2) => fmt(a2, 2), max: undefined }),
+    html += both(x => QC_.bars(W, 220, Array.from({ length: k }, (_, a) => { const f = 2 ** -(x.off[a] || 0) * (x.tmm && !x.tmmIn ? 1 / x.tmm[a] : 1);   // results saved before 2026-12-09: TMM came after imputation
+      return { label: lab(a), color: col(a), segs: [{ v: f }], tip: `<b>${esc(lab(a))}</b><br>factor ×${fmt(f, 3)}${x.tmm ? `<br>of which TMM ×${fmt(1 / x.tmm[a], 3)}, SL ×${fmt(f * x.tmm[a], 3)}` : ""}` }; }), "factor", { hline: 1, label: (s, a2) => fmt(a2, 2), max: undefined }),
       "Normalization factor per sample", "Multiplier applied to each sample (median over its precursors); 1 = unchanged");
     // CV per group before / after (precursors measured in all samples of the group)
     const cvBox = (Mx, rows) => INPUT.groups.map(g => { const v = []; for (let i = 0; i < rows; i++) { const l = g.cols.map(a => Mx[i * k + a]); if (l.some(z => z !== z)) continue; const lin = l.map(z => 2 ** z); v.push(100 * QS.sd(lin) / QS.mean(lin)); }

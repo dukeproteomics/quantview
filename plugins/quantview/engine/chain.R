@@ -135,7 +135,11 @@ col_off <- function(L0, L) apply(L0 - L, 2, median, na.rm = TRUE)
 qv_normalize <- function(method, L, sub, rt) {
   R <- L[sub, , drop = FALSE]; m <- ncol(L); off <- rep(0, m); L0 <- L
   if (method %in% c("none", "impute")) return(list(L = L, off = off))
-  if (method %in% c("sl", "sltmm")) { T <- colSums(2^R, na.rm = TRUE); off <- log2(T / mean(T)); return(list(L = shift_cols(L, off), off = off)) }
+  if (method %in% c("sl", "sltmm")) { T <- colSums(2^R, na.rm = TRUE); off <- log2(T / mean(T))
+    if (method == "sl") return(list(L = shift_cols(L, off), off = off))
+    # SL + TMM (user, 2026-12-09: both here, not TMM after imputation): TMM factors from the SL-scaled measured values of the subset
+    f <- tmm_factors(shift_cols(R, off))$f; off <- off + log2(f)
+    return(list(L = shift_cols(L, off), off = off, tmm = f)) }
   if (method == "median") { off <- center(colMedians(R, na.rm = TRUE)); return(list(L = shift_cols(L, off), off = off)) }
   if (method == "medianratio") { off <- off_medianratio(R); return(list(L = shift_cols(L, off), off = off)) }
   if (method == "tmm") { t <- tmm_factors(R); off <- center(log2(t$lib * t$f)); return(list(L = shift_cols(L, off), off = off)) }
@@ -291,12 +295,7 @@ qv_run <- function(inp, P) {
   N <- cached("norm", kN, function() qv_normalize(P$norm$method, Lf, sub, inp$rt[keep])); lap("norm")
   kI <- paste0(kN, js(P$impute)); kR <- paste0(kI, js(P$rollup))
   IT <- cached("impute", kI, function() {
-    I <- qv_impute(P$impute, N$L, Lf, groups); tmm <- NULL
-    if (P$norm$method == "sltmm") {   # TMM after imputation: factors from the subset of the SL table (measured values) or of the imputed table (app)
-      src <- if (identical(P$norm$tmmFrom, "imputed")) I$L else N$L
-      tmm <- tmm_factors(src[sub, , drop = FALSE])$f; I$L <- shift_cols(I$L, log2(tmm))
-    }
-    list(I = I, tmm = tmm) })
+    list(I = qv_impute(P$impute, N$L, Lf, groups)) })
   I <- IT$I; lap("impute")
   RR <- cached("rollup", kR, function() {
     protK <- inp$prot[keep]
@@ -307,5 +306,5 @@ qv_run <- function(inp, P) {
   R <- RR$R; lap("rollup")
   S <- qv_stats(P$stats, R, RR$meas, Filter(function(g) !g$spqc, groups)); lap("stats")
   list(keep = keep, steps = F$steps, noiseCut = F$noiseCut, noiseAuto = F$noiseAuto, misCut = F$misCut, Lf = Lf, Ln = N$L, Li = I$L,
-       imp = I$imp, off = N$off, tmm = IT$tmm, nSubset = length(sub), prot = R, meas = RR$meas, dpc = RR$dpc, stats = S, t = tm)
+       imp = I$imp, off = N$off, tmm = N$tmm, tmmIn = TRUE, nSubset = length(sub), prot = R, meas = RR$meas, dpc = RR$dpc, stats = S, t = tm)
 }

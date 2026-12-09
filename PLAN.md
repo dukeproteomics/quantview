@@ -92,3 +92,6 @@ User: no overall defaults (each analyst's own, now for every step); pick the pre
 means the bovine spike, not casein kinases (the word search ticks only added material and stores exact accessions); PTM runs
 normalize on the modified precursors only (11485 phospho: detected, 82,581 of 195,025). Checked: ADH-only factors identical in R and JS.
 User: "the code does the heavy lifting but Claude should be monitoring": runChecks() + `<file>.log.jsonl` (POST /api/log).
+TMM moved into Normalize (user, 2026-12-09: the after-imputation TMM was a workaround for zeros; never liked it): SL + TMM both
+at Normalize, TMM from measured values only; tmmFrom removed. 11504 (added material, Perseus): factors unchanged vs the old
+measured-values option (51C_1 x1.544 = SL x1.256 x TMM x1.229), R = JS.

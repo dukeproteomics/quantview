@@ -54,6 +54,9 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   A word search ("casein") ticks only the added material (contaminant list, spike-ins), not the sample's own proteins that share
   the word (casein kinases), and stores the ticked accessions exactly. Enrichment runs (>= 30% of precursors phospho / GlyGly /
   acetyl-K) start with "use only the modified precursors". The rule set's mask is sent with the chain input (`norm.subset` = its key).
+- SL + TMM is one Normalize step: SL factors from the Factors-from precursors, then TMM factors from their SL-scaled measured
+  values (missing = 0, edgeR drops those pairs); the total factor is applied before imputation (no "TMM after imputation", no
+  TMM-from-imputed option: user, 2026-12-09). The factor plot's tooltip splits SL and TMM.
 - Monitoring: every applied run is appended to `<file>.log.jsonl` next to the .html (what changed, settings, results, checks);
   the checks also show under the effect strip. Claude reads this log while the analyst works and points out problems.
 - Filter step: every filter starts off; one row per filter (switch, summary, removed count, Settings… window with the

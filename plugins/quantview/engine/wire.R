@@ -57,7 +57,7 @@ wire_input <- function(msg) {
 # a chain result -> the browser's result message (the same fields as the JS worker's result)
 wire_result <- function(r, extra = list(), compact = FALSE) {   # compact: precursor tables as q16 (saved files)
   s <- r$stats; R <- r$prot
-  hdr <- c(extra, list(steps = r$steps, noiseCut = r$noiseCut, noiseAuto = r$noiseAuto, misCut = r$misCut, off = r$off, tmm = r$tmm,
+  hdr <- c(extra, list(steps = r$steps, noiseCut = r$noiseCut, noiseAuto = r$noiseAuto, misCut = r$misCut, off = r$off, tmm = r$tmm, tmmIn = r$tmmIn,
                        nSubset = r$nSubset, dpc = r$dpc, t = r$t, engine = "R"))
   lt <- if (compact) "q16" else "f32"
   bl <- list(keep = list(type = "i32", data = r$keep - 1L), Lf = list(type = lt, data = r$Lf), Ln = list(type = lt, data = r$Ln),

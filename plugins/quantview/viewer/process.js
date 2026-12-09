@@ -209,7 +209,12 @@ const QP = (() => {
     if (method === "none" || method === "impute") return { L, off };
     if (method === "sl" || method === "sltmm") {   // app sl: factor = mean(colSums) / colSum (linear)
       const T = new Array(m).fill(0); for (let x = 0; x < nR * m; x++) { const v = R[x]; if (v === v) T[x % m] += 2 ** v; }
-      const mu = T.reduce((a, b) => a + b, 0) / m; shift(T.map(t => Math.log2(t / mu)));
+      const mu = T.reduce((a, b) => a + b, 0) / m, o1 = T.map(t => Math.log2(t / mu));
+      if (method === "sl") shift(o1);
+      else {   // SL + TMM, both here (user, 2026-12-09): TMM factors from the SL-scaled measured values of the subset
+        const R1 = Float64Array.from(R, (v, x) => v - o1[x % m]), t = tmmFactors(linFromLog(R1, nR, m), nR, m);
+        shift(o1.map((o, j) => o + Math.log2(t.f[j]))); return { L, off, tmm: t.f };
+      }
     } else if (method === "median") shift(center(colMedians(R, nR, m)));
     else if (method === "medianratio") shift(medianratio(R, nR, m));
     else if (method === "tmm") { const t = tmmFactors(linFromLog(R, nR, m), nR, m); shift(center(t.f.map((f, j) => Math.log2(t.lib[j] * f)))); }
@@ -492,17 +497,9 @@ const QP = (() => {
     t.norm = T() - t0; t0 = T();
     const kI = kN + JSON.stringify(P.impute), kR = kI + JSON.stringify(P.rollup);
     const IT = cached("impute", kI, () => {
-      const I = impute(P.impute, N.L, Lf, nk, m, groups);
-      let tmm = null;
-      if (P.norm.method === "sltmm") {   // TMM after imputation: factors from the SL table's subset (measured values), imputed table divided by f
-        const src = P.norm.tmmFrom === "imputed" ? I.L : N.L;   // app: subset of the imputed table; pipeline (default): measured values of the SL table
-        const R = new Float64Array(subset.length * m); subset.forEach((k, a) => { for (let j = 0; j < m; j++) R[a * m + j] = src[k * m + j]; });
-        tmm = tmmFactors(linFromLog(R, subset.length, m), subset.length, m);
-        for (let x = 0; x < nk * m; x++) I.L[x] -= Math.log2(tmm.f[x % m]);
-      }
-      return { I, tmm };
+      return { I: impute(P.impute, N.L, Lf, nk, m, groups) };
     });
-    const { I, tmm } = IT;
+    const { I } = IT;
     t.impute = T() - t0; t0 = T();
     const RR = cached("rollup", kR, () => {
       const protK = Int32Array.from(keep, i => inp.prot[i]);
@@ -518,7 +515,7 @@ const QP = (() => {
     t.stats = T() - t0;
     // copies only: the worker transfers these buffers, the cache keeps its own
     return { keep: Int32Array.from(keep), steps: F.steps, noiseCut: F.noiseCut, noiseAuto: F.noiseAuto, misCut: F.misCut, Lf: Float32Array.from(Lf), Ln: Float32Array.from(N.L),
-      Li: Float32Array.from(I.L), imp: Uint8Array.from(I.imp), off: N.off, tmm: tmm && tmm.f, nSubset: subset.length,
+      Li: Float32Array.from(I.L), imp: Uint8Array.from(I.imp), off: N.off, tmm: N.tmm || null, tmmIn: true, nSubset: subset.length,
       prot: { rows: Int32Array.from(R.rows), M: Float32Array.from(R.M), np: Int32Array.from(R.np) }, meas: Uint8Array.from(meas), stats: S, t };
   }
   return { run, dukeBins, RRng, qnorm, clowess, lowessFn, tmmFactors, medpolish, maxlfq, ntile, noiseInflection, normalize, impute, rollup, filter };
