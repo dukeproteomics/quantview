@@ -85,15 +85,17 @@ def _b64gz(b):
     return base64.b64encode(bio.getvalue()).decode()
 
 
+DESIGN_RX = re.compile(r'<script type="application/json" id="qn-design">.*?</script>\n?', re.S)
 RESULTS_RX = re.compile(r'<script type="application/octet-stream" id="qn-results">[^<]*</script>\n?')
 
 
 def saved_results(path):
-    """The results block an engine save wrote into an existing file ('' if none)."""
+    """The blocks the engine wrote into an existing file ('' if none): the saved results and the analyst's design (groups,
+    names, labels, colours, contaminant list), so a rebuild keeps both."""
     if not os.path.exists(path):
         return ""
-    m = RESULTS_RX.search(open(path, encoding="utf-8").read())
-    return m.group(0) if m else ""
+    html = open(path, encoding="utf-8").read()
+    return "".join(m.group(0) for rx in (DESIGN_RX, RESULTS_RX) for m in [rx.search(html)] if m)
 
 
 def write_html(data, f32, u16, u8, out_path, keep_results=True):

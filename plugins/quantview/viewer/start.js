@@ -19,7 +19,7 @@ const STEPS = [
   [3, "Samples & groups", '<rect x="3" y="6" width="12" height="28" fill="#e3f0fb" stroke="#257de0"/><rect x="18" y="6" width="12" height="28" fill="#fde9dc" stroke="#f47230"/><rect x="33" y="6" width="12" height="28" fill="#eee" stroke="#888"/>'],
   [4, "Build & open", '<g fill="#fff" stroke="#3d85c6" stroke-width="2"><rect x="4" y="10" width="16" height="20" rx="2"/></g><path d="M22 20 H34" stroke="#3d85c6" stroke-width="3"/><path d="M30 14 l6 6 l-6 6" stroke="#3d85c6" stroke-width="3" fill="none"/><rect x="37" y="8" width="8" height="24" fill="#2e8b2e" opacity=".7"/>'],
 ];
-const reached = n => n === 1 || (n === 2 && st.det && !st.det.error) || (n === 3 && st.lims && st.lims.written_or_kept) || (n === 4 && !!st.sheet?.saved);
+const reached = n => n === 1 || (n === 2 && st.det && !st.det.error) || (n === 3 && st.lims && st.lims.written_or_kept) || (n === 4 && !!st.sheet?.saved && !st.sheet.dirty);
 
 function nav() {
   $("#nav").innerHTML = STEPS.map(([n, l, svg]) => `<div class="navbtn ${n === st.step ? "active" : ""} ${reached(n) ? "" : "locked"} ${reached(n + 1) && n < st.step ? "done" : ""}" data-step="${n}">
@@ -200,26 +200,62 @@ async function step3() {
     if (d.error) { $("#s3").innerHTML = `<div class="errbox">${esc(d.error)}</div>`; return; }
     d.problems = [].concat(d.problems || []); d.notes = [].concat(d.notes || []); d.existing = [].concat(d.existing || []);
     st.sheet = { ...d, report: st.report, limsFile: st.lims.export, follow: true, spike: "standard", edited: {}, order: [], saved: null };
-    renumber(st.sheet); save();
-  }
+    renumber(st.sheet);
+    // a sample sheet saved before (here or in Organize) is the analyst's: start from it, not from the PAMLIMS names
+    const prev = [].concat(d.existing_paths || [])[0];
+    if (prev) { st.sheet.saved = prev; st.sheet.savedMtime = 0; await syncFromFile(st.sheet, true); }
+    save();
+  } else if (st.sheet.saved && !st.sheet.dirty) await syncFromFile(st.sheet);
   draw3();
+}
+// the saved sheet changed on disk (e.g. groups renamed later in Organize): take its groups and labels
+async function syncFromFile(sh, first = false) {
+  const r = await api("readsheet", { path: sh.saved });
+  if (r.missing) { sh.saved = null; sh.dirty = false; save(); return; }
+  if (!r.rows || !(r.mtime > (sh.savedMtime || 0) + 1)) return;
+  const fileRows = [].concat(r.rows);
+  if (fileRows.length !== sh.rows.length || !fileRows.every(x => sh.rows.some(y => y.Raw_Order === +x.Raw_Order))) {   // not this report's sheet
+    if (first) { sh.saved = null; sh.savedMtime = 0; } return; }
+  sh.loadedFrom = first ? sh.saved.split("/").pop() : sh.loadedFrom;
+  const byRO = Object.fromEntries([].concat(r.rows).map(x => [+x.Raw_Order, x]));
+  const pos = Object.fromEntries([].concat(r.rows).map((x, i) => [+x.Raw_Order, i]));
+  sh.rows.forEach(row => { const x = byRO[row.Raw_Order]; if (!x) return;
+    row.Group = x.Group || ""; row.Label = x.Label || ""; row["QC Spike Level"] = x["QC Spike Level"] == null ? null : +x["QC Spike Level"]; });
+  sh.rows.sort((a, b) => (pos[a.Raw_Order] ?? 999) - (pos[b.Raw_Order] ?? 999));
+  sh.order = []; renumber(sh, true);
+  sh.rows.forEach(row => { const x = byRO[row.Raw_Order]; if (x && x.Label !== row.Group + "_" + row.Replicate) { row.Label = x.Label; sh.edited[row.Raw_Order] = true; } });
+  sh.savedMtime = r.mtime; sh.synced = true;
+  if (st.build && st.build.res) st.build.sheetMtime = r.mtime;   // Organize already wrote these names into the built file
+  save();
 }
 
 let checkTimer = null;
 function changed(full = true, sort = false) {
-  const sh = st.sheet; sh.saved = null; renumber(sh); if (sort) sortRows(sh); save();
-  if (full) draw3(); else drawTable();
+  const sh = st.sheet; sh.dirty = true; sh.synced = false; renumber(sh); if (sort) sortRows(sh); save();
+  // redraw after the event, so a click on a button that ended the edit (e.g. Save) still lands on it
+  setTimeout(() => { if (full) draw3(); else { drawTable(); drawChecks(); } }, 0);
   clearTimeout(checkTimer); checkTimer = setTimeout(check3, 200);
+}
+// once the sheet has been saved, every change is written to the same file as soon as the sheet passes the checks
+async function autosave() {
+  const sh = st.sheet; if (!sh.saved || !sh.dirty || (sh.problems || []).length) return;
+  sh.saving = true; drawChecks();
+  const r = await api("sheet", { report: st.report, project: sh.lims.project, rows: sh.rows, path: sh.saved, force: true });
+  sh.saving = false;
+  if (r.ok) { sh.dirty = false; sh.savedMtime = r.mtime; sh.savedTime = new Date().toLocaleTimeString(); } else if (r.problems) sh.problems = [].concat(r.problems);
+  else sh.saveError = r.error;
+  save(); nav(); drawChecks();
 }
 async function check3() {
   const r = await api("check", { report: st.report, rows: st.sheet.rows });
   st.sheet.problems = r.error ? [r.error] : [].concat(r.problems || []); save(); drawChecks(); nav();
+  autosave();
 }
 
 function draw3() {
   const sh = st.sheet, el = $("#s3"), L = sh.lims, cands = sh.candidates || {};
   const gs = groupsOf(sh.rows), nspqc = sh.rows.filter(r => r.Group === "SPQC").length;
-  const fromTxt = sh.group_from ? `the LIMS <b>${esc(sh.group_from)}</b> column (${esc(cands[sh.group_from]?.rule || "")})` : "nothing: the LIMS names and notes don't give groups";
+  const fromTxt = sh.loadedFrom ? `your saved sample sheet <b>${esc(sh.loadedFrom)}</b>` : sh.group_from ? `the LIMS <b>${esc(sh.group_from)}</b> column (${esc(cands[sh.group_from]?.rule || "")})` : "nothing: the LIMS names and notes don't give groups";
   el.innerHTML = `<h2>Sample sheet for project ${esc(L.project)} <span class="badge">order ${esc(L.order_id)}</span></h2>
     <p class="ev">Drafted from ${esc(L.file)} and the report's run names, with the same rules as the DPDP sample sheet step. The groups come from the
     sample owner's names in PAMLIMS: check them (and rename them) before you save. One row per run. Rows stay put while you assign groups; Sort rows
@@ -241,7 +277,10 @@ function draw3() {
     </div>
     <div id="s3table"></div><div id="s3checks"></div>`;
   el.querySelectorAll("[data-ren]").forEach(i => i.onchange = () => { const o = i.dataset.ren, n = i.value.trim(); if (!n || n === o) return;
-    sh.rows.forEach(r => { if (r.Group === o) r.Group = n; }); sh.order = sh.order.map(g => g === o ? n : g); changed(); });
+    // labels that follow the old name (<old>_<n>) follow the rename; other typed labels are kept
+    sh.rows.forEach(r => { if (r.Group !== o) return; r.Group = n; const mm = (r.Label || "").match(/_(\d+)$/);
+      if (mm && r.Label === o + "_" + mm[1]) { delete sh.edited[r.Raw_Order]; r.Label = n + "_" + mm[1]; } });
+    sh.order = sh.order.map(g => g === o ? n : g); changed(); });
   el.querySelectorAll("[data-up],[data-dn]").forEach(b => b.onclick = () => { const i = +(b.dataset.up ?? b.dataset.dn), j = b.dataset.up != null ? i - 1 : i + 1;
     [sh.order[i], sh.order[j]] = [sh.order[j], sh.order[i]]; changed(true, blocksOk(sh.rows)); });
   $("#gfrom").onchange = () => { const c = $("#gfrom").value; sh.group_from = c;
@@ -278,25 +317,39 @@ function drawChecks() {
   const folder = st.report.replace(/\/[^/]+$/, "");
   let h = p == null ? `<div class="busy">Checking...</div>` : p.length ? row(false, "Checks", `${p.length} problem${p.length > 1 ? "s" : ""} to fix before saving`, p.map(esc).join("<br>"))
     : row(true, "Checks", "the sheet passes QuantView's (and DPDP Load's) checks", "every run has a group, no one-sample group, unique IDs and labels, every ID matches its run, groups together, SPQC last");
-  if (sh.saved) h += `<div class="okbox">✔ Saved <b>${esc(sh.saved.split("/").pop())}</b> in ${esc(folder)} (sheet SampleList: ${esc(["Set", "Raw_Order", "Replicate", "QC Spike Level", "ID", "Label", "Group"].join(", "))}).</div>`;
+  const fn = sh.saved ? esc(sh.saved.split("/").pop()) : "";
+  if (sh.saved && sh.saving) h += `<div class="busy">Saving your changes into ${fn}...</div>`;
+  else if (sh.saved && sh.dirty) h += row(false, "Not saved yet", `your last changes are not in ${fn} yet`, (p || []).length ? "fix the problems above; the sheet is saved as soon as it passes the checks" : (sh.saveError ? esc(sh.saveError) : "checking..."));
+  else if (sh.saved) h += `<div class="okbox">✔ All changes saved in <b>${fn}</b> in ${esc(folder)}${sh.savedTime ? ` (last save ${esc(sh.savedTime)})` : ""}${sh.synced ? (sh.loadedFrom ? "; groups and labels as you saved them (not the PAMLIMS names; <i>Start again from the PAMLIMS list</i> drafts them again)" : "; groups and labels updated from the file (changed in Organize)") : ""}. Changes you make here are saved into it as you go.</div>`;
   else if (sh.existing && sh.existing.length) h += row(null, "Sample sheets in the folder", sh.existing.map(esc).join(", "), "saving writes " + esc(sh.sheet) + (sh.existing.includes(sh.sheet) ? " (replaces the one with that name)" : "; the others are kept"));
-  h += `<div class="acts">${sh.saved ? `<button class="btn primary" id="next">Next: build the QuantView file ▶</button>` :
+  h += `<div class="acts">${sh.saved ? `<button class="btn primary" id="next" ${sh.dirty ? "disabled" : ""}>Next: build the QuantView file ▶</button>` :
     `<button class="btn primary" id="ssave" ${p && !p.length ? "" : "disabled"}>Save the sample sheet next to the report</button><span class="ev">as ${esc(sh.sheet)}</span>`}
     <button class="btn" id="redraft">Start again from the PAMLIMS list</button></div>`;
   el.innerHTML = h;
   $("#ssave") && ($("#ssave").onclick = async () => {
     let r = await api("sheet", { report: st.report, project: sh.lims.project, rows: sh.rows });
     if (r.exists && confirm(`${r.exists} is already in the folder. Replace it?`)) r = await api("sheet", { report: st.report, project: sh.lims.project, rows: sh.rows, force: true });
-    if (r.problems) { sh.problems = [].concat(r.problems); } else if (r.ok) { sh.saved = r.file; }
+    if (r.problems) { sh.problems = [].concat(r.problems); } else if (r.ok) { sh.saved = r.file; sh.dirty = false; sh.savedMtime = r.mtime; sh.savedTime = new Date().toLocaleTimeString(); }
     save(); nav(); drawChecks(); });
-  $("#next") && ($("#next").onclick = () => go(4));
-  $("#redraft").onclick = () => { st.sheet = null; step3(); };
+  $("#next") && ($("#next").onclick = async () => {   // finish the last edit's check and save first
+    if (st.sheet.dirty) { clearTimeout(checkTimer); await check3(); if (st.sheet.dirty) await autosave(); }
+    if (st.sheet.dirty) { drawChecks(); return; }
+    go(4); });
+  $("#redraft").onclick = async () => {
+    if (sh.saved && !confirm(`Draft the groups again from the PAMLIMS names? Your groups and labels in ${sh.saved.split("/").pop()} are replaced (it is saved as you go).`)) return;
+    const d = await api("draft", { report: st.report, lims: st.lims.export, spike: "standard" });
+    if (d.error) return;
+    d.problems = [].concat(d.problems || []); d.notes = [].concat(d.notes || []); d.existing = [].concat(d.existing || []);
+    const keepFile = sh.saved;   // the file stays the same; the PAMLIMS draft goes into it once saved
+    st.sheet = { ...d, report: st.report, limsFile: st.lims.export, follow: true, spike: "standard", edited: {}, order: [], saved: keepFile, dirty: !!keepFile };
+    renumber(st.sheet); save(); draw3(); };
 }
 
 /* ---------- Step 4: build the QuantView file and open it ---------- */
 function step4() {
   const sh = st.sheet, folder = st.report.replace(/\/[^/]+$/, ""), proj = st.det.project;
   st.build = st.build && st.build.sheet === sh.saved ? st.build : { sheet: sh.saved, name: proj, dir: folder + "/QuantView", res: null };
+  if (st.build.res && st.build.res.ok && (sh.savedMtime || 0) > (st.build.sheetMtime || 0) + 1) st.build.stale = true;
   const b = st.build, gs = groupsOf(sh.rows), nspqc = sh.rows.filter(r => r.Group === "SPQC").length;
   $("#view-step").innerHTML = `<div class="pane grow"><div class="pane-title">Step 4: build and open</div><div class="pane-body setup">
     <h2>Build the QuantView file for project ${esc(proj)}</h2>
@@ -319,6 +372,7 @@ function drawBuild() {
   const b = st.build, el = $("#bres"), r = b.res;
   let h = "";
   if (r && r.error) h += `<div class="errbox">${esc(r.error)}</div>`;
+  if (r && r.ok && b.stale) h += row(null, "Sample sheet changed", "the sample sheet was changed after this file was built", "Build again to put the new groups and labels into the file");
   if (r && r.ok) {
     const bad = r.samples.filter(x => !x.id_ok);
     h += `<div class="okbox">✔ Built <b>${esc(r.html.split("/").pop())}</b> in ${esc(r.dir)} · ${(r.size / 1e6).toFixed(1)} MB · ${r.seconds} s${r.replaced ? " (replaced the earlier file)" : ""}</div>
@@ -346,7 +400,7 @@ async function build(force) {
     if (!confirm(`${r.exists} is already there. Replace it? (Results saved in it are removed: the sheet may have changed.)`)) { drawBuild(); return; }
     return build(true);
   }
-  b.res = r; save(); nav(); drawBuild();
+  b.res = r; b.sheetMtime = st.sheet.savedMtime; b.stale = false; save(); nav(); drawBuild();
 }
 
 /* ---------- chrome ---------- */

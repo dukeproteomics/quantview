@@ -40,7 +40,7 @@ function sheetDesign() {
            samples: S.map(s => ({ group: s.group, label: s.label, include: true })) };
 }
 const st = { stage: "raw", view: "load", tab: "overview", level: "protein", qthr: 0.01, showSPQC: true, hideContam: false, pair: [0, 1],
-             pcx: 0, pcy: 1, approved: false, design: sheetDesign() };
+             pcx: 0, pcy: 1, approved: false, design: sheetDesign(), contam: { add: [], remove: [] } };
 try { const sv = JSON.parse(localStorage.getItem(KEY) || "null"); if (sv) Object.assign(st, sv); } catch (e) { }
 /* results saved into this file by the R engine ("Save results into the file"): the result, its settings and the design.
    The first time a saved version is opened here, its settings and design replace the browser's own; later edits are kept. */
@@ -48,9 +48,41 @@ let SAVED = null;
 if ($("#qn-results")) try { const { h, b } = QW.unpack(await inflate("qn-results", "deflate")); const res = QW.toResult(h, b); delete res.saved; SAVED = { meta: h.saved, res }; }
   catch (e) { console.error("saved results could not be read", e); }
 if (SAVED && st.savedSeen !== SAVED.meta.time) { const s = SAVED.meta.state;
-  Object.assign(st, { design: s.design, qthr: s.qthr, stage: s.stage || "proc", proc: JSON.parse(JSON.stringify(SAVED.meta.params)), savedSeen: SAVED.meta.time, approved: true }); }
+  Object.assign(st, { design: s.design, qthr: s.qthr, contam: s.contam || { add: [], remove: [] }, stage: s.stage || "proc", proc: JSON.parse(JSON.stringify(SAVED.meta.params)), savedSeen: SAVED.meta.time, approved: true }); }
+/* the analyst's design (groups, names, labels, colours) and contaminant list, written into this file by the engine (block qn-design)
+   whenever they change; samples matched by report column. Newer than the browser's copy -> it replaces it. */
+let DSAVED = null;
+if ($("#qn-design")) try { DSAVED = JSON.parse($("#qn-design").textContent); } catch (e) { console.error("design block could not be read", e); }
+if (DSAVED && st.designSeen !== DSAVED.time) {
+  const ks = S.map(s => DSAVED.cols.indexOf(s.col)), names = new Set((DSAVED.design.groups || []).map(g => g.name));
+  if (ks.every(k => k >= 0) && ks.every(k => names.has(DSAVED.design.samples[k].group))) {
+    st.design = { groups: DSAVED.design.groups, samples: ks.map(k => DSAVED.design.samples[k]) };
+    if (DSAVED.contam) st.contam = { add: [].concat(DSAVED.contam.add || []), remove: [].concat(DSAVED.contam.remove || []) };
+    st.designSeen = DSAVED.time;
+  }
+}
+/* a design or contaminant-list change: kept in this browser at once and, with the engine, written into the file, its setup.json and
+   the sample sheet (debounced), so a reload, another browser or a rebuild shows the same names */
+let designTimer = null, designNoEngineSaid = false;
+function designChanged() {
+  persist();
+  if (!ENGINE) { if (!designNoEngineSaid) { designNoEngineSaid = true;
+    $("#statusbar").textContent = "Group and label changes are kept in this browser only. Open the file with the QuantView engine to save them into the file and the sample sheet."; } return; }
+  clearTimeout(designTimer);
+  designTimer = setTimeout(async () => {
+    $("#statusbar").textContent = "Saving the groups and labels into the file and the sample sheet" + (PROC.busy ? " (after the calculation that is running)..." : "...");
+    try {
+      const r = await fetch("api/design", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ design: st.design, cols: S.map(s => s.col), contam: st.contam }) });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
+      st.designSeen = j.time; persist();
+      const pr = [].concat(j.problems || []);
+      $("#statusbar").textContent = `Saved the groups and labels into ${j.wrote.join(", ")} (${j.time}).` + (pr.length ? ` Note for the DPDP pipeline: ${pr.join(" ")}` : "");
+    } catch (e) { $("#statusbar").textContent = "Could not save the groups: " + e.message; }
+  }, 500);
+}
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, stage: st.stage, savedSeen: st.savedSeen })); } catch (e) { }
+  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
 }
 (location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
   if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
@@ -72,12 +104,65 @@ function rollup(valid, keyOf, nKeys) {
   for (let x = 0; x < M.length; x++) M[x] = cnt[x] ? Math.log2(lin[x]) : NaN;
   return M;
 }
+/* ---------- the contaminant list: the built-in rules (build: quantview/load.py flag_protein) plus the analyst's changes ---------- */
+let CONTAM = new Set();
+const ruleContam = p => p.flag === "contaminant";
+function contamCalc() {
+  const add = new Set(st.contam.add), off = new Set(st.contam.remove);
+  CONTAM = new Set(); P.forEach((p, i) => { if ((ruleContam(p) && !off.has(p.g)) || add.has(p.g)) CONTAM.add(i); });
+}
+const contamWhy = p => !ruleContam(p) ? "added by you" : /trypsin/i.test(p.desc) ? `built-in rule: trypsin, the digestion enzyme (pig or cow)`
+  : `built-in rule: human keratin (skin, dust), and the samples are ${D.meta.sample_org || "not human"}`;
+let PSTAT = null;   // precursors and summed raw intensity per protein group (for the list)
+function protStats() {
+  if (PSTAT) return PSTAT;
+  const np = new Int32Array(P.length), sum = new Float64Array(P.length);
+  for (let i = 0; i < N; i++) { const pi = PR.p[i]; np[pi]++; for (let j = 0; j < m; j++) { const v = Q[i * m + j]; if (v > 0) sum[pi] += v; } }
+  const rank = new Int32Array(P.length); Array.from(sum.keys()).sort((a, b) => sum[b] - sum[a]).forEach((pi, r) => rank[pi] = r + 1);
+  return PSTAT = { np, rank };
+}
+function contamDialog(keep = {}) {
+  const ps = protStats(), so = D.meta.sample_org || "", inList = [...CONTAM].sort((a, b) => ps.rank[a] - ps.rank[b]);
+  const special = i => P[i].flag === "spike" || P[i].flag === "constant";
+  const sp2 = so.split(" ").slice(0, 2).join(" ");   // genus + species: subspecies and strains count as the sample organism
+  const cand = P.map((p, i) => i).filter(i => !CONTAM.has(i) && !special(i) && P[i].org && !P[i].org.startsWith(sp2)).sort((a, b) => ps.rank[a] - ps.rank[b]);
+  const q = (keep.q || "").trim().toLowerCase();
+  const found = q.length < 2 ? [] : P.map((p, i) => i).filter(i => !CONTAM.has(i) && `${P[i].gene} ${P[i].g} ${P[i].n} ${P[i].desc} ${P[i].org}`.toLowerCase().includes(q)).sort((a, b) => ps.rank[a] - ps.rank[b]).slice(0, 25);
+  const tbl = (ids, on, why) => ids.length ? `<table class="grid" style="width:100%;margin:4px 0 12px"><tr><th>On the list</th><th>Gene</th><th>Protein group</th><th>Description</th><th>Organism</th>${why ? "<th>Why</th>" : ""}<th>Precursors</th><th title="By summed raw intensity, of ${P.length.toLocaleString()} protein groups">Intensity rank</th></tr>
+    ${ids.map(i => `<tr><td><input type="checkbox" data-ct="${i}" ${on ? "checked" : ""}></td><td>${esc(P[i].gene)}</td><td>${esc(P[i].g)}</td><td>${esc(P[i].desc)}</td><td>${esc(P[i].org)}</td>${why ? `<td class="ev">${esc(contamWhy(P[i]))}</td>` : ""}<td class="num">${ps.np[i]}</td><td class="num">${ps.rank[i].toLocaleString()}</td></tr>`).join("")}</table>` : `<p class="ev">none</p>`;
+  const sp = P.map((p, i) => i).filter(special);
+  modal("Contaminant list", `<div style="max-width:1150px">
+    <p>Proteins added to the samples during preparation, not part of the biology. Proteins on this list are <b>flagged</b> and stay in the data.
+    Process → Filter → <i>Contaminants: remove</i> takes their precursors out before the other filters; View → <i>Hide Contaminants</i> hides them in the plots.
+    The list is saved with the experiment (and into the file with the results).</p>
+    <p class="ev">Built-in rules (when the file is built): trypsin from pig or cow (the digestion enzyme; not trypsin inhibitors), and human keratins when the
+    samples are not human (sample organism here: <b>${esc(so)}</b>, the most common organism in the report). Tick or untick any protein to change the list.</p>
+    <h3>On the list (${inList.length})</h3>${tbl(inList, true, true)}
+    <h3>Not from ${esc(so)} and not on the list (${cand.length})</h3><p class="ev">Possible additions: proteins from other organisms, e.g. beads, enzymes or blocking reagents.</p>${tbl(cand, false, false)}
+    <h3>Add any protein</h3><input id="ctq" placeholder="gene, accession, name or description" size="44" value="${esc(keep.q || "")}"> <span class="ev">${q.length >= 2 ? `${found.length}${found.length === 25 ? "+" : ""} matches not on the list` : "type 2 or more letters"}</span>
+    ${q.length >= 2 ? tbl(found, false, false) : ""}
+    ${sp.length ? `<p class="ev">Spike-ins (${sp.map(i => esc(P[i].gene || P[i].acc)).join(", ")}) are QC standards with their own plots, never contaminants.</p>` : ""}
+    <div class="acts" style="margin-top:10px"><button class="btn" id="ctreset" ${st.contam.add.length || st.contam.remove.length ? "" : "disabled"}>Back to the built-in rules</button>
+    <span class="ev">${st.contam.add.length} added, ${st.contam.remove.length} taken off by you</span></div></div>`);
+  $(".modal-box").style.width = "min(1250px, 96vw)";   // this list needs the room; other dialogs reset it
+  $$("#modal-body [data-ct]").forEach(c => c.onchange = () => {
+    const p = P[+c.dataset.ct], rule = ruleContam(p);
+    st.contam.add = st.contam.add.filter(g => g !== p.g); st.contam.remove = st.contam.remove.filter(g => g !== p.g);
+    if (c.checked && !rule) st.contam.add.push(p.g);
+    if (!c.checked && rule) st.contam.remove.push(p.g);
+    designChanged(); refresh(); contamDialog({ q: $("#ctq").value });
+  });
+  const ctq = $("#ctq"); ctq.oninput = () => { clearTimeout(ctq._t); ctq._t = setTimeout(() => { contamDialog({ q: ctq.value }); const n = $("#ctq"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 250); };
+  $("#ctreset").onclick = () => { st.contam = { add: [], remove: [] }; designChanged(); refresh(); contamDialog({ q: $("#ctq").value }); };
+}
+
 function recalc() {
   const t0 = performance.now();
+  contamCalc();
   const code = Math.round(-Math.log10(st.qthr) * 20);
   const valid = new Uint8Array(N * m);
   const drop = new Uint8Array(N);
-  if (st.hideContam) for (let i = 0; i < N; i++) if (P[PR.p[i]].flag === "contaminant") drop[i] = 1;
+  if (st.hideContam) for (let i = 0; i < N; i++) if (CONTAM.has(PR.p[i])) drop[i] = 1;
   for (let i = 0; i < N; i++) {
     if (drop[i]) continue;
     for (let j = 0; j < m; j++) { const x = i * m + j, v = Q[x], c = QCODE[x]; valid[x] = v === v && (c === 255 || c >= code) ? 1 : 0; }
@@ -95,7 +180,7 @@ function recalc() {
   C.inc = st.design.samples.map((s, j) => s.include ? j : -1).filter(j => j >= 0);
   C.cols = C.inc.filter(j => st.showSPQC || !sGroup(j).spqc);
   // the processing chain restarts when what it reads changes: q cutoff, which samples, which groups
-  const sig = JSON.stringify([st.qthr, st.design.samples.map(s => [s.group, s.include]), st.design.groups.map(g => [g.name, g.spqc])]);
+  const sig = JSON.stringify([st.qthr, st.design.samples.map(s => [s.group, s.include]), st.design.groups.map(g => [g.name, g.spqc]), st.contam]);
   if (sig !== PROC.sig) { PROC.sig = sig; PROC.res = null; procInit(); }
   if (st.stage === "proc" && PROC.res) useProcessed();
   C.ms = performance.now() - t0;
@@ -149,9 +234,9 @@ function action(a, el) {
     "print": () => window.print(), "export-matrix": exportMatrix, "export-design": exportDesign,
     "toggle-spqc": () => { st.showSPQC = !st.showSPQC; persist(); refresh(); },
     "toggle-contam": () => { st.hideContam = !st.hideContam; persist(); refresh(); },
-    "reset-design": () => { st.design = sheetDesign(); persist(); refresh(); },
+    "reset-design": () => { st.design = sheetDesign(); designChanged(); refresh(); },
     "approve": () => { st.approved = true; persist(); show("organize"); },
-    "help": helpDialog, "glossary": glossaryDialog, "about": aboutDialog,
+    "contam-list": () => contamDialog(), "help": helpDialog, "glossary": glossaryDialog, "about": aboutDialog,
   })[a]?.();
 }
 const TITLES = { load: "Load Data", organize: "Organize", qc: "Quality Control", process: "Process", compare: "Compare", publish: "Publish" };
@@ -192,7 +277,7 @@ document.addEventListener("mousemove", e => {
   tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
   tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
 });
-function modal(title, html) { $("#modal-title").textContent = title; $("#modal-body").innerHTML = html; $("#modal").classList.remove("hidden"); }
+function modal(title, html) { $(".modal-box").style.width = ""; $("#modal-title").textContent = title; $("#modal-body").innerHTML = html; $("#modal").classList.remove("hidden"); }
 $("#modal-close").onclick = () => $("#modal").classList.add("hidden");
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") $("#modal").classList.add("hidden"); });
 
@@ -229,7 +314,7 @@ function renderLoad() {
       : row(null, "Sample sheet", `none: ${m} samples made from the ${m} report columns (S1–S${m}, IDs from the run names)`, "set groups, labels and SPQC in Organize")}
     ${row(groups.length >= 2 ? true : null, "Groups", groups.map(g => `<span class="badge">${esc(g)} ×${S.filter(s => s.group === g).length}</span>`).join(" ") + (spqc ? ` + <span class="badge">SPQC ×${spqc}</span>` : ""), groups.length >= 2 ? `${groups.length} groups to compare; smallest has ${minRep} replicates` : "fewer than two groups: comparisons need two")}
     ${row(flags.spike || flags.constant ? true : null, "Spike-ins", `casein (by level): ${flags.spike} protein groups · ADH (constant): ${flags.constant}`, "design levels from the sheet's QC Spike Level: " + [...new Set(S.map(s => s.spike))].join(", "))}
-    ${row(true, "Contaminants", `${flags.contaminant} protein groups flagged (trypsin, human keratin)`, `sample organism: ${esc(meta.sample_org)}; flagged, not removed`)}
+    ${row(true, "Contaminants", `${CONTAM.size} protein groups on the contaminant list <button class="btn" data-act="contam-list">See / edit the list</button>`, `built-in rules: trypsin (pig, cow), human keratin (sample organism: ${esc(meta.sample_org)})${st.contam.add.length || st.contam.remove.length ? `; ${st.contam.add.length} added, ${st.contam.remove.length} taken off by you` : ""}; flagged, not removed`)}
     <h2 style="margin-top:14px">Approve settings</h2>
     <div class="yellowbox">These are the recommended starting settings for this dataset. Change any of them here or later in the toolbar;
     every view recomputes at once. Filtering, normalization and imputation are chosen in <b>Process</b>, where each choice shows its effect on the final results.</div>
@@ -237,7 +322,7 @@ function renderLoad() {
       <tr><td>Analysis level</td><td><select id="ap-level">${Object.entries(LEVELS).map(([k, l]) => `<option value="${k}" ${k === st.level ? "selected" : ""}>${l}</option>`).join("")}</select></td><td class="why">The report has precursors, so proteins (sum of their precursors) and peptides can both be built. Protein level answers "which proteins change".</td></tr>
       <tr><td>Precursor q-value</td><td><select id="ap-q">${[0.001, 0.005, 0.01, 0.05].map(q => `<option ${q === st.qthr ? "selected" : ""}>${q}</option>`).join("")}</select></td><td class="why">1% is the report's own cutoff; values Spectronaut filtered are already missing.</td></tr>
       <tr><td>SPQC samples</td><td>QC reference only</td><td class="why">${spqc} pooled QC injections: used to judge precision (CV) and for filters; never in a comparison.</td></tr>
-      <tr><td>Contaminants</td><td>Flag, keep</td><td class="why">${flags.contaminant} flagged groups; lab rule is to flag added material, not remove it. View → Hide Contaminants hides them.</td></tr>
+      <tr><td>Contaminants</td><td>Flag, keep</td><td class="why">${CONTAM.size} protein groups on the contaminant list (<a href="#" data-act="contam-list">see / edit</a>). They stay in the data, flagged; Process → Filter can remove them, View → Hide Contaminants hides them.</td></tr>
       <tr><td>Missing values</td><td>Decide in Process</td><td class="why">${fmt(ms.pct, 1)}% missing at ${st.level} level; ${ms.onoff} ${LEVELS[st.level].toLowerCase()} are measured in every sample of one group and absent from another (on/off), which imputation choices affect most.</td></tr>
       <tr><td>Normalization</td><td>Decide in Process</td><td class="why">Total intensity per sample ranges ${fmt(ls.lo * 100, 0)}%–${fmt(ls.hi * 100, 0)}% of the median: ${ls.hi / ls.lo > 1.15 ? "a loading difference normalization should correct" : "small loading differences"}.</td></tr>
     </table>
@@ -274,11 +359,13 @@ function renderOrganize() {
       <div class="pane" style="width:420px"><div class="pane-title">Design matrix (comparisons possible)</div><div class="pane-body" style="padding:6px 10px">${dm}
         <div class="plotnote">Each cell is a possible comparison between two groups. Two or more replicates in both groups allow a statistical test; the comparisons themselves are chosen in <b>Compare</b>. QC groups (SPQC) are not compared.</div></div></div>
     </div></div>`;
-  const ch = () => { persist(); refresh(); };
+  const ch = () => { designChanged(); refresh(); };
   $$("[data-gc]", v).forEach(el => el.onchange = () => { d.groups[+el.dataset.gc].color = el.value; ch(); });
   $$("[data-gn]", v).forEach(el => el.onchange = () => {
     const g = d.groups[+el.dataset.gn], nn = el.value.trim(); if (!nn || d.groups.some(x => x.name === nn)) return render();
-    d.samples.forEach(s => { if (s.group === g.name) s.group = nn; }); g.name = nn; ch();
+    // labels that follow the group name (<group>_<n>) follow the rename; labels typed by hand are kept
+    const rx = new RegExp("^" + g.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "_(\\d+)$");
+    d.samples.forEach(s => { if (s.group === g.name) { s.group = nn; const mm = s.label.match(rx); if (mm) s.label = nn + "_" + mm[1]; } }); g.name = nn; ch();
   });
   $$("[data-gq]", v).forEach(el => el.onchange = () => { d.groups[+el.dataset.gq].spqc = el.checked; ch(); });
   $$("[data-inc]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.inc].include = el.checked; ch(); });
@@ -540,7 +627,7 @@ function procInput() {
   const sub = rx => Uint8Array.from(PR.p, pi => rx.test(`${P[pi].desc}, org=${P[pi].org}`) ? 0 : 1);
   const normSubsets = { exclude: sub(NORM_RX.exclude), old: Uint8Array.from(PR.p, pi => NORM_RX.old.test(P[pi].desc) ? 0 : 1), adh: Uint8Array.from(PR.p, pi => P[pi].acc === "P00330" ? 1 : 0) };
   let h = 2166136261; for (const ch of KEY + PROC.sig) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;   // same data and design = same id, so a reload reuses the engine's cache
-  return { Q: Qv, n: N, m: k, groups, prot: Int32Array.from(PR.p), nProt: P.length, rt: rtMedian(), normSubsets, contam: Uint8Array.from(PR.p, pi => P[pi].flag === "contaminant" ? 1 : 0), version: ++PROC.version, cols, id: `${h.toString(36)}-${N}x${k}` };
+  return { Q: Qv, n: N, m: k, groups, prot: Int32Array.from(PR.p), nProt: P.length, rt: rtMedian(), normSubsets, contam: Uint8Array.from(PR.p, pi => CONTAM.has(pi) ? 1 : 0), version: ++PROC.version, cols, id: `${h.toString(36)}-${N}x${k}` };
 }
 function newWorker(onmsg) {
   try { const w = new Worker(URL.createObjectURL(new Blob([$("#qn-worker").textContent], { type: "text/javascript" }))); w.onmessage = onmsg; return w; }
@@ -687,7 +774,7 @@ function renderProcess() {
       <label>Group CV</label><span>${chk("filter.cv", p.filter.cv)} ${sel("filter.cvGroup", Object.fromEntries((INPUT?.groups || []).map(g => [g.name, g.name])), p.filter.cvGroup)} CV &lt; ${num("filter.cvMax", p.filter.cvMax, 5)} %</span>
       <label>Precursor quality</label><span>${chk("filter.quality", p.filter.quality)} share of its protein CV &gt; ${num("filter.qualSD", p.filter.qualSD, 5)} % (app method)</span>
       <label>SPQC ratio</label><span>${chk("filter.spqcRatio", p.filter.spqcRatio)} SPQC within ±${num("filter.spqcAcc", p.filter.spqcAcc, 5)} % of the samples</span>
-      <label>Contaminants</label><span>${chk("filter.dropContam", p.filter.dropContam)} remove (lab rule: flag, keep)</span></div>`),
+      <label>Contaminants</label><span>${chk("filter.dropContam", p.filter.dropContam)} remove the ${CONTAM.size} protein groups on the contaminant list <button class="btn" data-act="contam-list">See / edit the list</button></span></div>`),
     stepCard("norm", "2. Normalize", esc(NORMS[p.norm.method]), `
       <div class="fgrid"><label>Method</label><span>${sel("norm.method", NORMS, p.norm.method)}</span>
       <label>Factors from</label><span>${sel("norm.subset", SUBSETS, p.norm.subset)}</span>
@@ -866,7 +953,7 @@ function savedBanner() {
 async function saveResults() {
   if (!ENGINE) { $("#statusbar").textContent = "Saving results into the file needs the R engine: open it with python3 -m quantview serve."; return; }
   if (!PROC.res || PROC.busy || !INPUT) { $("#statusbar").textContent = "Wait until the chain has finished, then save."; return; }
-  const state = { design: st.design, qthr: st.qthr, stage: st.stage, sig: PROC.sig };
+  const state = { design: st.design, qthr: st.qthr, contam: st.contam, stage: st.stage, sig: PROC.sig };
   $("#statusbar").textContent = "Saving the results into the file…";
   try {
     const res = await fetch("api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: INPUT.id, params: st.proc, state }) });
@@ -904,7 +991,7 @@ function exportMatrix() {
   const head = st.level === "protein" ? ["Accession", "Gene", "Description", "Organism", "Flag"] : st.level === "peptide" ? ["Sequence"] : ["Precursor", "Sequence", "Protein"];
   const lines = [head.concat(C.inc.map(j => sLabel(j) + " log2")).map(csv).join(",")];
   for (const i of C.R) {
-    const a = st.level === "protein" ? [P[i].acc, P[i].gene, P[i].desc, P[i].org, P[i].flag] : st.level === "peptide" ? [PR.seqs[i]] : [featName("precursor", i), PR.seqs[PR.s[i]], P[PR.p[i]].acc];
+    const a = st.level === "protein" ? [P[i].acc, P[i].gene, P[i].desc, P[i].org, CONTAM.has(i) ? "contaminant" : P[i].flag] : st.level === "peptide" ? [PR.seqs[i]] : [featName("precursor", i), PR.seqs[PR.s[i]], P[PR.p[i]].acc];
     lines.push(a.concat(C.inc.map(j => { const v = C.M[i * m + j]; return v === v ? v.toFixed(4) : ""; })).map(csv).join(","));
   }
   download(`${D.meta.name}_${st.level}_raw.csv`, lines.join("\n"));

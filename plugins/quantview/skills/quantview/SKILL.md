@@ -33,6 +33,10 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
 - Step 4 (New Experiment page): `make` (= new + build) writes `<name>.quantview.html` + setup.json (default: a QuantView folder
   next to the report; asks before replacing, and a rebuild drops results saved in the old file). Open in QuantView: the engine then
   serves that file at / (the New Experiment page stays at /new; File > New Experiment goes back).
+- Group names / labels are never only in the browser: step 3 saves every change into its sheet once it passes the checks
+  (after the first Save), and starts from a saved sheet next to the report instead of the PAMLIMS draft. Organize (with the
+  engine) writes changes at once into setup.json, the sample sheet and the file (block qn-design, kept by `build`, dropped by
+  `make`); samples matched by report column. Labels `<group>_<n>` follow a group rename; typed labels are kept.
 - `new` matches every sheet row to its report column (Raw_Order) and checks the ID is in the run name; it prints problems.
   Fix the sheet (or make one with the DPDP Step 0 sample sheet) before building.
 - Open the html in Chrome / Edge / Firefox (`xdg-open`). Views: Load (checks + Approve settings), Organize (drag samples

@@ -11,6 +11,9 @@
 #   POST /api/run      {"id": input id, "params": settings} -> the result (binary); 409 when the input is not loaded
 #   POST /api/save     {"id", "params", "state"} -> writes that result, the settings and the design into the HTML file itself
 #                      (block qn-results, replacing an earlier save), so the file shows the R results without the engine
+#   POST /api/design   {design, cols, contam} -> the analyst's groups, names, labels (Organize) and contaminant list, written at once
+#                      into setup.json, the sample sheet (.xlsx) and the file itself (block qn-design), so a reload, another
+#                      browser or a rebuild keeps them (engine/start.R save_design)
 
 args <- commandArgs(trailingOnly = TRUE)
 opt <- list(port = "8790"); for (a in args) if (grepl("^--[^=]+=", a)) opt[[sub("^--([^=]+)=.*", "\\1", a)]] <- sub("^--[^=]+=", "", a)
@@ -74,6 +77,12 @@ handle <- function(req) {
     log_line(sprintf("run %s/%s/%s/%s/%s: %.2f s (%s)", q$params$filter$minAll, q$params$norm$method, q$params$impute$method, q$params$rollup$method,
                      q$params$stats$test, as.numeric(Sys.time() - t0, units = "secs"), paste(names(r$t), round(unlist(r$t)), sep = " ", collapse = ", ")))
     return(resp(200L, body, "application/octet-stream"))
+  }
+  if (method == "POST" && path == "/api/design") {
+    q <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE)
+    r <- tryCatch(save_design(q), error = function(e) list(error = conditionMessage(e)))
+    if (is.null(r$error)) log_line("design saved: ", paste(r$wrote, collapse = ", ")) else log_line("design save failed: ", r$error)
+    return(jresp(if (is.null(r$error)) 200L else 500L, r))
   }
   if (method == "POST" && path == "/api/save") {
     q <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE)
