@@ -76,7 +76,7 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   samples, as the app's peptide_zscore), in protein position order (PEP.PeptidePosition, packed as prec.pos) or by intensity, for
   the comparison's samples (+ SPQC) or all; or its precursors per sample. A peptide = sum of its normalized measured precursors.
   Zoom: drag across the peptides to show only that range (st.ppZoom, per protein and order); double-click or Reset zoom. The bar
-  per sample zooms the same way to a range of samples (st.pbZoom, kept across proteins); both use compare.js xRangeZoom.
+  per sample zooms with the shared sample range (st.sZoom, below).
 - Pop-out (compare.js): ⤢ on the volcano, scatter, heatmap, Venn (st.pop = "cmp": the tab with its protein view, tabs in the window
   header) and the protein view (st.pop = "prot") opens a big window in the page, redrawn at that size; ⤡ Back, Esc or a click on
   the backdrop puts it back. While popped out the plot is drawn only in the window (unique element ids); render() closes the
@@ -86,6 +86,11 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   the tab's cards are drawn again in the big window with BIG = its size (plotW and the Process W return BIG.w, PH(h) the height)
   and only card n is shown; the page shows a placeholder. Box zoom (compare.js boxZoom, st.zoom) also on the QC pair plot, the CV
   scatter and the Process volcano; QC_.scatter clips its lines to the plot area.
+- Zoom everywhere it makes sense: one shared sample range (st.sZoom; SZ(n) in viewer.js, charts.js zwrap/.czoom) on every
+  per-sample bar and box plot (QC, Process, protein view): drag across samples in any of them and all show that range. Numeric
+  x range (st.xZoom[key]; XZ(key), charts.js nwrap/.nzoom) on the density, missing-by-intensity, complete-vs-incomplete, RT drift,
+  Process density, DPC curve and imputed histogram. Box zoom on the PCA scores. Row range on the Compare heatmap (vertical drag,
+  st.hmZoom; a drag is not a cell click). bindZooms() runs after every render; double-click or Reset zoom goes back; not saved.
 - Organize: the Samples table (editable in the window too) and the design matrix pop out (st.pop = "org:samples" / "org:dm").
 - Publish: the Final data table pops out with its protein view (st.pop = "pub:data"); search, filter, sort, star and paging work there.
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
