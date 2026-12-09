@@ -586,10 +586,65 @@ function soon(id, title, html) { $("#" + id).innerHTML = `<div class="pane grow"
 /* ---------- Process: the chain (filter, normalize, impute, roll up, statistics), computed in a worker ---------- */
 const NORM_RX = { exclude: /trypsin, org=(sus scrofa|bos taurus)|keratin, type [^,]*, org=homo sapiens|(alpha-s1|alpha-s2|beta)-casein, org=bos taurus/i,
   old: /trypsin|keratin|casein/i };
-const SUBSETS = { exclude: "All but added material (trypsin, human keratin, casein)", old: "All but trypsin|keratin|casein (old app rule)", adh: "Yeast ADH only (P00330)", all: "All precursors" };
-const NORMS = { sltmm: "SL + TMM (lab default)", sl: "SL (total intensity)", tmm: "TMM", median: "Median", medianratio: "Median ratio", loess: "Loess (intensity)",
+/* ---------- precursors used for the normalization factors: leave-out rules and use-only rules (DPDP norm_exclude / norm_include) ---------- */
+const NORM_FIELDS = { accession: "Accession", gene: "Gene", name: "Protein name", description: "Description (…, org=…)", sequence: "Peptide sequence", modification: "Modification (in the modified sequence)", contam: "On the contaminant list" };
+// peptide-centric enrichment runs (user, 2026-12-09): the factors come only from the precursors that carry the enriched modification
+const PTM_KINDS = [{ name: "phosphorylation", rx: /\[Phospho/i, pattern: "Phospho" }, { name: "ubiquitination (GlyGly)", rx: /\[(GlyGly|GG|Ubiquit)/i, pattern: "GlyGly|Ubiquit" },
+  { name: "acetylation (K)", rx: /\[Acetyl \(K\)/i, pattern: "Acetyl \\(K\\)" }];
+let PTMRUN;   // the enriched modification, if at least 30% of the precursors carry it
+function ptmRun() {
+  if (PTMRUN !== undefined) return PTMRUN; PTMRUN = null;
+  for (const k of PTM_KINDS) { let c = 0; for (let i = 0; i < N; i++) if (PR.mod[i] && k.rx.test(PR.mod[i])) c++;
+    if (c >= 0.3 * N) { PTMRUN = { ...k, n: c }; break; } }
+  return PTMRUN;
+}
+// "added material" = what the analyst means by a word like casein: proteins put into the samples (contaminant list, spike-ins),
+// not the sample's own proteins that share the word (casein kinases, trypsin inhibitors, the sample species' keratins)
+const addedWhy = pi => CONTAM.has(pi) ? "on the contaminant list" : P[pi].flag === "spike" ? "spike-in (varies by design)" : P[pi].flag === "constant" ? "constant spike-in" : "";
+const NORM_PRESETS = [
+  { label: "Added material: digestion trypsin, human keratins, bovine caseins", rule: "exclude", field: "description", pattern: NORM_RX.exclude.source },
+  { label: "Proteins on the contaminant list", rule: "exclude", field: "contam", pattern: "" },
+  { label: "Yeast ADH spike only (P00330)", rule: "include", field: "accession", pattern: "P00330" },
+  { label: "Endogenous carboxylases only (PC, PCCA, PCCB, MCCC1/2, ACACA/B; biotinylated, e.g. for BioID)", rule: "include", field: "gene", pattern: "^(pc|pcca|pccb|mccc1|mccc2|acaca|acacb)$" }];
+const normRules = n => { const ok = e => e.field === "contam" || !!e.pattern; return { exclude: (n.exclude || []).filter(ok), include: (n.include || []).filter(ok) }; };
+const badPattern = e => { if (e.field === "contam" || !e.pattern) return ""; try { new RegExp(e.pattern, "i"); return ""; } catch (x) { return x.message; } };
+function normKey(n) {   // one key per rule set (and contaminant list, if a rule uses it): the name of its precursor mask in the chain input
+  const R = normRules(n); if (!R.exclude.length && !R.include.length) return "all";
+  let t = JSON.stringify(R); if ([...R.exclude, ...R.include].some(e => e.field === "contam")) t += [...CONTAM].join(",");
+  let h = 2166136261; for (const ch of t) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0; return "r" + h.toString(36);
+}
+function stampNorm(Pp) {   // settings saved before 2026-12-09 had a named subset; now rules, plus the key the chain looks up
+  if (!Pp?.norm) return Pp; const n = Pp.norm;
+  if (!Array.isArray(n.exclude)) { const o = n.subset; n.exclude = []; n.include = [];
+    if (o === "exclude") n.exclude.push({ field: "description", pattern: NORM_RX.exclude.source });
+    if (o === "old") n.exclude.push({ field: "description", pattern: "trypsin|keratin|casein" });
+    if (o === "adh") n.include.push({ field: "accession", pattern: "P00330" }); }
+  if (!Array.isArray(n.include)) n.include = [];
+  n.subset = normKey(n); return Pp;
+}
+const MASKS = new Map();
+function normMask(n) {   // 1 = this precursor is used for the factors (before filtering); null = all
+  const key = normKey(n); if (key === "all") return null; if (MASKS.has(key)) return MASKS.get(key);
+  const R = normRules(n), protTxt = { accession: q => q.g, gene: q => q.gene, name: q => q.n, description: q => `${q.desc}, org=${q.org}` };
+  const test = e => { if (badPattern(e)) return null;
+    if (e.field === "contam") return (i, pi) => CONTAM.has(pi);
+    const rx = new RegExp(e.pattern, "i");
+    if (e.field === "sequence") { const hit = PR.seqs.map(q => rx.test(q)); return i => hit[PR.s[i]]; }
+    if (e.field === "modification") return i => !!PR.mod[i] && rx.test(PR.mod[i]);
+    const hit = P.map(q => rx.test(protTxt[e.field](q) || "")); return (i, pi) => hit[pi]; };
+  const ex = R.exclude.map(test).filter(Boolean), inc = R.include.map(test).filter(Boolean), M = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { const pi = PR.p[i]; M[i] = (!inc.length || inc.some(t => t(i, pi))) && !ex.some(t => t(i, pi)) ? 1 : 0; }
+  MASKS.set(key, M); if (MASKS.size > 8) MASKS.delete(MASKS.keys().next().value); return M;
+}
+function normSummary(n) {
+  const R = normRules(n), M = normMask(n); if (!M) return "all precursors";
+  let k = 0; for (let i = 0; i < N; i++) k += M[i];
+  const d = e => e.field === "contam" ? "contaminant list" : e.label ? e.label : `${NORM_FIELDS[e.field].split(" (")[0].toLowerCase()} ~ ${e.pattern}`;
+  return `${k.toLocaleString()} of ${N.toLocaleString()} precursors` + (R.include.length ? `; only ${R.include.map(d).map(esc).join(" or ")}` : "") + (R.exclude.length ? `; leaving out ${R.exclude.map(d).map(esc).join(" or ")}` : "");
+}
+const NORMS = { sltmm: "SL + TMM", sl: "SL (total intensity)", tmm: "TMM", median: "Median", medianratio: "Median ratio", loess: "Loess (intensity)",
   rt: "Retention time", rt_loess: "RT + loess", rlr: "Robust linear regression", quantile: "Quantile", vsn: "VSN (variance stabilizing)", none: "None" };
-const IMPS = { limpa: "None: limpa detection model (DPC)", perseus: "Perseus (down-shifted normal)", duke: "Duke + bottom-X (lab default)", bottomx: "Bottom-X only", minprob: "MinProb", qrilc: "QRILC", none: "None (keep missing)" };
+const IMPS = { limpa: "None: limpa detection model (DPC)", perseus: "Perseus (down-shifted normal)", duke: "Duke + bottom-X", bottomx: "Bottom-X only", minprob: "MinProb", qrilc: "QRILC", none: "None (keep missing)" };
 const ROLLS = { limpa: "DPC-Quant (limpa)", sum: "Sum of precursors", maxlfq: "MaxLFQ", topn: "Top-N mean", medpolish: "Median polish" };
 const TESTS = { dpcde: "dpcDE: limma + precision weights (limpa)", moderated: "Moderated t (limma)", welch: "Welch t-test (DPDP)" };
 const R_ONLY = { "norm.method": ["vsn"], "impute.method": ["limpa"], "rollup.method": ["limpa"], "stats.test": ["dpcde"] };
@@ -608,14 +663,26 @@ function filterOff() {
            cv: false, cvGroup: (st.design.groups.find(g => g.spqc) || {}).name || "", cvMax: 50, quality: false, qualMin: 300, qualIntensity: 500, qualSD: 50,
            spqcRatio: false, spqcAcc: 50, spqcIntensity: 500, dropContam: false };
 }
-function defaultProc() {
+// no shared defaults (user, 2026-12-09): a new analyst starts from these values, with every filter off and every precursor used for the
+// normalization factors; each analyst saves their own defaults (My defaults), which then replace them
+function startProc() {
   const gs = st.design.groups.filter(g => !g.spqc && st.design.samples.some(s => s.group === g.name && s.include));
-  return { filter: { ...filterOff(), ...(UDEF?.filter || {}) },
-    norm: { method: "sltmm", subset: "exclude", tmmFrom: "measured" }, impute: { method: ENGINE ? "limpa" : "perseus", missCut: 50, bottomX: 2, shift: 1.8, width: 0.3 },
+  const ptm = ptmRun();
+  return { filter: filterOff(), norm: { method: "sltmm", exclude: [], include: ptm ? [{ field: "modification", pattern: ptm.pattern, label: `${ptm.name} precursors` }] : [], tmmFrom: "measured" },
+    impute: { method: ENGINE ? "limpa" : "perseus", missCut: 50, bottomX: 2, shift: 1.8, width: 0.3 },
     rollup: { method: ENGINE ? "limpa" : "sum", topn: 3, maxlfqScale: false },
     stats: { num: gs[1]?.name || "", den: gs[0]?.name || "", test: ENGINE ? "dpcde" : "welch", fc: 1.5, p: 0.05, adj: false, mf: 0.6 } };
 }
-st.proc = st.proc || defaultProc(); st.procStep = st.procStep || "filter";
+const myDefaults = () => UDEF?.proc || (UDEF?.filter ? { filter: UDEF.filter } : null);   // (before 2026-12-09 only the filters were saved)
+function defaultProc() {
+  const P0 = startProc(), U = myDefaults() || {};
+  for (const s of ["filter", "norm", "impute", "rollup", "stats"]) if (U[s]) Object.assign(P0[s], JSON.parse(JSON.stringify(U[s])));
+  const gs = P0.stats; if (U.stats) { const g = startProc().stats; gs.num = g.num; gs.den = g.den; }   // the comparison belongs to the experiment
+  if (!st.design.groups.some(g => g.name === P0.filter.cvGroup)) P0.filter.cvGroup = filterOff().cvGroup;
+  return stampNorm(coupleLimpa(P0, "impute"));
+}
+st.proc = stampNorm(st.proc || defaultProc()); stampNorm(st.pdraft); st.procStep = st.procStep || "filter";
+if (SAVED?.meta?.params) stampNorm(SAVED.meta.params);
 const PROC = { w: null, bench: null, id: 0, latest: 0, version: 0, res: null, pin: null, busy: false, benchRes: {}, benchBusy: null };
 const sameAsSaved = () => SAVED && JSON.stringify(st.proc) === JSON.stringify(SAVED.meta.params);
 PROC.readOnly = !ENGINE && !!SAVED && sameAsSaved();   // offline with the saved settings: show the saved R results, settings read-only
@@ -632,9 +699,9 @@ function procInput() {
   const cols = C.inc, k = cols.length, Qv = new Float32Array(N * k);
   for (let i = 0; i < N; i++) for (let a = 0; a < k; a++) { const x = i * m + cols[a]; Qv[i * k + a] = C.valid[x] ? Q[x] : NaN; }
   const groups = st.design.groups.map(g => ({ name: g.name, spqc: !!g.spqc, cols: cols.map((j, a) => st.design.samples[j].group === g.name ? a : -1).filter(a => a >= 0) })).filter(g => g.cols.length);
-  const sub = rx => Uint8Array.from(PR.p, pi => rx.test(`${P[pi].desc}, org=${P[pi].org}`) ? 0 : 1);
-  const normSubsets = { exclude: sub(NORM_RX.exclude), old: Uint8Array.from(PR.p, pi => NORM_RX.old.test(P[pi].desc) ? 0 : 1), adh: Uint8Array.from(PR.p, pi => P[pi].acc === "P00330" ? 1 : 0) };
-  let h = 2166136261; for (const ch of KEY + PROC.sig) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;   // same data and design = same id, so a reload reuses the engine's cache
+  const normSubsets = {};   // one precursor mask per rule set in use (current settings, the pinned version)
+  for (const Pp of [st.proc, PROC.pin?.params].filter(Boolean)) { stampNorm(Pp); const M = normMask(Pp.norm); if (M) normSubsets[Pp.norm.subset] = M; }
+  let h = 2166136261; for (const ch of KEY + PROC.sig + Object.keys(normSubsets).sort().join()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;   // same data and design = same id, so a reload reuses the engine's cache
   return { Q: Qv, n: N, m: k, groups, prot: Int32Array.from(PR.p), nProt: P.length, rt: rtMedian(), normSubsets, contam: Uint8Array.from(PR.p, pi => CONTAM.has(pi) ? 1 : 0), version: ++PROC.version, cols, id: `${h.toString(36)}-${N}x${k}` };
 }
 function newWorker(onmsg) {
@@ -660,6 +727,7 @@ function procInit() {   // (re)send the input: on load, and when samples, groups
 let runTimer = null;
 function procRun(params = st.proc, tag = "cur") {
   if (PROC.readOnly) return;
+  stampNorm(params); if (INPUT && params.norm.subset !== "all" && !INPUT.normSubsets[params.norm.subset]) { procInit(); if (params === st.proc || tag === "A") return; }   // a new rule set: send its mask
   const id = ++PROC.id; if (tag === "cur") PROC.latest = id;
   const msg = { type: "run", id, tag, params: JSON.parse(JSON.stringify(params)) };
   if (PROC.w) { if (tag === "cur") { clearTimeout(runTimer); PROC.busy = true; procStatus(); runTimer = setTimeout(() => PROC.w.postMessage(msg), 80); } else PROC.w.postMessage(msg); }
@@ -670,9 +738,39 @@ function onResult(e) {
   if (d.type === "error") { PROC.busy = false; $("#statusbar").textContent = "Processing error: " + d.message.split("\n")[0]; console.error(d.message); return; }
   const r = d.res; r.metrics = metricsOf(r); r.params = JSON.parse(JSON.stringify(d.tag === "A" ? (PROC.pin?.params || st.proc) : st.proc));
   if (d.tag === "A") { if (PROC.pin) PROC.pin.res = r; }
-  else { if (d.id !== PROC.latest) return; PROC.res = r; PROC.busy = false; }
+  else { if (d.id !== PROC.latest) return; PROC.res = r; PROC.busy = false; logRun(r); }
   if (st.stage === "proc" && d.tag !== "A") recalc();
   if (st.view === "process" || (st.view === "qc" && st.stage === "proc")) render(); else dashboard();
+}
+/* ---------- checks on every applied run (user, 2026-12-09: "the code does the heavy lifting, Claude monitors"): shown under the
+   effect strip and, with the engine, appended to <file>.log.jsonl next to the .html, which Claude reads while the analyst works ---------- */
+function runChecks(r, Pp) {
+  const w = [], M = r.metrics, lab = a => sLabel(INPUT.cols[a]), R = normRules(Pp.norm), ptm = ptmRun();
+  const lost = 1 - r.keep.length / N; if (lost > 0.3) w.push(`The filters removed ${fmt(100 * lost, 0)}% of the precursors.`);
+  const nm = normMask(Pp.norm); if (nm) { let k = 0; for (const i of r.keep) k += nm[i]; if (k < 20) w.push(`Only ${k} filtered precursors match the Factors from rules: the chain fell back to all precursors.`); }
+  (r.off || []).forEach((o, a) => { if (Math.abs(o) > 1) w.push(`${lab(a)} is ${fmt(2 ** Math.abs(o), 1)}-fold ${o > 0 ? "above" : "below"} the mean loading: check that sample.`); });
+  if (ptm && !R.include.some(e => e.field === "modification")) w.push(`This is a ${ptm.name} run, but the factors are not limited to the modified precursors.`);
+  if (!ptm && !R.exclude.length && !R.include.length && P.some((q, i) => CONTAM.has(i) || q.flag === "spike")) w.push(`The factors include added material (contaminant list, spike-ins); Factors from uses every precursor.`);
+  const spqc = INPUT.groups.find(g => g.spqc)?.name; if (spqc && M.cv[spqc] > 20) w.push(`The SPQC median CV is ${fmt(M.cv[spqc], 1)}% (above 20%).`);
+  INPUT.groups.filter(g => !g.spqc).forEach(g => { if (M.cv[g.name] > 35) w.push(`The median CV of ${g.name} is ${fmt(M.cv[g.name], 1)}% (above 35%).`); });
+  if (M.spikeErr > 0.3) w.push(`The casein spike ratios are ${fmt(M.spikeErr, 2)} log2 off the design.`);
+  if (M.adhCV > 25) w.push(`The constant ADH spike varies ${fmt(M.adhCV, 1)}% between samples.`);
+  if (M.imputed > 20) w.push(`${fmt(M.imputed, 1)}% of the values are imputed.`);
+  if (M.missing > 30) w.push(`${fmt(M.missing, 1)}% of the values are still missing.`);
+  if (r.stats && !(M.up + M.down)) w.push(`No protein passes the cutoffs in ${M.comp}.`);
+  return w;
+}
+let LOGGED = null;
+function logRun(r) {
+  r.checks = runChecks(r, r.params);
+  if (!ENGINE) return;
+  const P0 = r.params, changed = LOGGED ? diffParams(LOGGED, P0) : ["(first run in this session)"]; LOGGED = JSON.parse(JSON.stringify(P0));
+  const on = FILTERS.filter(F => F.on(P0.filter)).map(F => F.name);
+  const entry = { time: new Date().toISOString(), changed, settings: { filters: on, norm: P0.norm.method, factorsFrom: normSummary(P0.norm).replace(/<[^>]+>/g, ""),
+      impute: P0.impute.method, rollup: P0.rollup.method, test: P0.stats.test, cut: { fc: P0.stats.fc, p: P0.stats.p, adj: P0.stats.adj, mf: P0.stats.mf } },
+    results: { ...r.metrics, cv: Object.fromEntries(Object.entries(r.metrics.cv).map(([g, v]) => [g, +v.toFixed(2)])), steps: (r.steps || []).map(x => `${x.name}: -${x.removed ?? x.cells ?? 0}`), ms: r.t },
+    warnings: r.checks };
+  fetch("api/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(entry) }).catch(() => { });
 }
 function procStatus() { const el = $("#procbusy"); if (el) el.style.visibility = PROC.busy ? "visible" : "hidden"; }
 /* summary numbers of one chain result: the downstream-effect strip */
@@ -733,7 +831,8 @@ function deltaCell(a, b, key, better) {
   return `<td>${dv(a.metrics[key], b.metrics[key])}</td>`;
 }
 function diffParams(a, b) {   // what differs between A and the current settings, in words
-  const out = []; for (const s of ["filter", "norm", "impute", "rollup", "stats"]) for (const k in b[s]) if (JSON.stringify(a[s][k]) !== JSON.stringify(b[s][k])) out.push(`${s}.${k}: ${a[s][k]} → ${b[s][k]}`);
+  const out = []; for (const s of ["filter", "norm", "impute", "rollup", "stats"]) for (const k in b[s]) { if (s === "norm" && (k === "exclude" || k === "include")) continue;
+    if (JSON.stringify(a[s][k]) !== JSON.stringify(b[s][k])) out.push(s === "norm" && k === "subset" ? `normalization precursors: ${normSummary(a.norm)} → ${normSummary(b.norm)}` : `${s}.${k}: ${a[s][k]} → ${b[s][k]}`); }
   return out;
 }
 /* step cards */
@@ -744,22 +843,26 @@ const sel = (path, o, v) => `<select data-p="${path}">${Object.entries(o).map(([
   return `<option value="${k}" ${k == v ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}${off ? " (needs the R engine)" : ""}</option>`; }).join("")}</select>`;
 function recommend(step) {
   const p = pdraft(), r = anyPending() ? null : PROC.res, rec = { };   // judged on the settings shown (the draft); result numbers only once applied
-  if (step === "filter") return { text: `Filters start off: turn on the ones this dataset needs, then <b>Apply filters</b>. DPDP lab practice is measured in ≥ 2 samples, ≥ 50% of one group and the misaligned filter. In the triple-spike benchmark the misaligned filter was a small gain and the app's precursor-quality filter was harmful.`, ok: !filterPending() };
+  if (step === "filter") return { text: `Filters start off: turn on the ones this dataset needs, then <b>Apply filters</b>. The DPDP pipeline uses measured in ≥ 2 samples, ≥ 50% of one group and the misaligned filter. In the triple-spike benchmark the misaligned filter was a small gain and the app's precursor-quality filter was harmful.`, ok: !filterPending() };
   if (step === "norm") {
     const b = PROC.benchRes.norm, spqc = INPUT?.groups.find(g => g.spqc)?.name;
     let best = null; if (b && spqc) { const ok = Object.entries(b).filter(([k, x]) => x.metrics && k !== "none"); ok.sort((x, y) => x[1].metrics.cv[spqc] - y[1].metrics.cv[spqc]); best = ok[0]; }
     const ls = loadingSpread();
-    let t = `Total intensity per sample ranges ${fmt(ls.lo * 100, 0)}–${fmt(ls.hi * 100, 0)}% of the median, so normalization is needed. SL + TMM is the lab default; in the benchmarks TMM, median ratio and SL + TMM agree, and RT + loess was a small, consistent gain.`;
+    let t = `Total intensity per sample ranges ${fmt(ls.lo * 100, 0)}–${fmt(ls.hi * 100, 0)}% of the median, so normalization is needed. In the benchmarks TMM, median ratio and SL + TMM agree, and RT + loess was a small, consistent gain.`;
+    const ptm = ptmRun(), R = normRules(p.norm);
+    t += ptm ? ` This is a ${esc(ptm.name)} enrichment run (${ptm.n.toLocaleString()} of ${N.toLocaleString()} precursors modified): calculate the factors from the modified precursors only.`
+      : ` Calculate the factors from the sample's own proteins: leave out material added to the samples (digestion trypsin, keratins from handling, spike-ins whose amount varies by design).`;
+    if (!R.exclude.length && !R.include.length) t += ` Now every precursor is used; set this in <b>Factors from</b>.`;
     if (best) { const cur = b[p.norm.method]?.metrics.cv[spqc]; t += ` On this dataset the lowest SPQC CV is <b>${esc(NORMS[best[0]])}</b> (${fmt(best[1].metrics.cv[spqc], 1)}%)` + (cur != null ? `; the current choice gives ${fmt(cur, 1)}%.` : "."); }
     else t += ` Run <b>Compare all methods</b> to see every method on this dataset.`;
-    return { text: t, ok: p.norm.method === "sltmm" || (best && best[0] === p.norm.method) };
+    return { text: t, ok: (!best || best[0] === p.norm.method) && (ptmRun() ? normRules(p.norm).include.some(e => e.field === "modification") : normRules(p.norm).exclude.length > 0) };
   }
   const bench = `In the triple-spike benchmark the observed false call rate (mean / worst comparison) was 3.1 / 5.1% with limpa, 3.7 / 9.0% with Perseus and 8.3 / 22.5% with Duke + bottom-X (the most true calls, but inflated false ones).`;
   const RE = ENGINE || PROC.readOnly;   // R results (live or saved): the R recommendations apply
   if (step === "impute") return RE ? { text: `limpa: no imputation. ${bench} Perseus (down-shift 1.8 SD, width 0.3 SD) is the best imputation if you want filled-in values.` + (r && p.impute.method !== "limpa" ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "limpa" }
     : { text: `Perseus (down-shift 1.8 SD, width 0.3 SD). ${bench} limpa needs the R engine: open this file with <code>python3 -m quantview serve</code>.` + (r ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "perseus" };
-  if (step === "rollup") return RE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (lab default; on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
-    : { text: `Sum of the precursors (lab default). On 11488 it gave slightly lower CVs than MaxLFQ; MaxLFQ is the better choice when samples differ a lot in which precursors they measure.`, ok: p.rollup.method === "sum" };
+  if (step === "rollup") return RE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
+    : { text: `Sum of the precursors. On 11488 it gave slightly lower CVs than MaxLFQ; MaxLFQ is the better choice when samples differ a lot in which precursors they measure.`, ok: p.rollup.method === "sum" };
   const cut = `fold change ≥ 1.5, p ≤ 0.05 on raw p, missing factor ≥ 0.6 (the DPDP rule); the BH-adjusted count is shown alongside`;
   if (step === "stats") return RE && p.rollup.method === "limpa" ? { text: `dpcDE: limma's moderated t with precision weights from the DPC-Quant standard errors; ${cut}. In the triple-spike benchmark the weights carried most of limpa's benefit (false call rate 3.1 / 5.1% with dpcDE, 4.2 / 8.3% with plain limma on the same values).`, ok: p.stats.test === "dpcde" && p.stats.fc === 1.5 && p.stats.p === 0.05 }
     : { text: `Welch t-test, ${cut}. With 3 replicates the moderated t (limma) borrows variance across proteins and is usually more powerful.`, ok: p.stats.test === "welch" && p.stats.fc === 1.5 && p.stats.p === 0.05 };
@@ -772,7 +875,7 @@ const pdraft = () => st.pdraft || JSON.parse(JSON.stringify(st.proc));
 const pending = step => !!st.pdraft && JSON.stringify(st.pdraft[step]) !== JSON.stringify(st.proc[step]);
 const STEPS = { filter: "Filter", norm: "Normalize", impute: "Impute", rollup: "Roll up", stats: "Statistics" };
 const anyPending = () => Object.keys(STEPS).some(pending);
-function editProc(fn) { const d = pdraft(); fn(d); st.pdraft = JSON.stringify(d) === JSON.stringify(st.proc) ? null : d; persist(); render(); }
+function editProc(fn) { const d = pdraft(); fn(d); stampNorm(d); st.pdraft = JSON.stringify(d) === JSON.stringify(st.proc) ? null : d; persist(); render(); }
 function applyProc() { if (st.pdraft) { st.proc = st.pdraft; st.pdraft = null; persist(); procRun(); render(); } }
 function applyBar(step) {   // Apply / Discard under a step's settings
   const pend = pending(step), others = Object.keys(STEPS).filter(k => k !== step && pending(k)).map(k => STEPS[k]);
@@ -849,9 +952,7 @@ function filterCard(r) {
       ${on ? `<div class="ev" style="margin:1px 0 2px 22px">${F.sum(f, r)}</div>` : ""}</div>`; }).join("");
   return `${rows}
     ${applyBar("filter")}
-    <div class="ev" style="margin:4px 0">My defaults ${UDEF?.filter ? `(saved ${esc(UDEF.saved || "")})` : "(none saved: all filters off)"}:
-      <button class="btn" data-act="f-savedef">Save these as my defaults</button> <button class="btn" data-act="f-usedef" ${UDEF?.filter ? "" : "disabled"}>Use my defaults</button>
-      <button class="btn" data-act="f-alloff">All off</button></div>`;
+    <div class="ev" style="margin:4px 0"><button class="btn" data-act="f-alloff">All filters off</button></div>`;
 }
 function editFilter(fn) { editProc(d => fn(d.filter)); }
 function filterDialog(key) {
@@ -888,7 +989,7 @@ function renderProcess() {
     stepCard("filter", "1. Filter", (r ? `${r.keep.length.toLocaleString()} precursors kept` : "") + notApplied("filter"), filterCard(r)),
     stepCard("norm", "2. Normalize", esc(NORMS[p.norm.method]) + notApplied("norm"), `
       <div class="fgrid"><label>Method</label><span>${sel("norm.method", NORMS, p.norm.method)}</span>
-      <label>Factors from</label><span>${sel("norm.subset", SUBSETS, p.norm.subset)}</span>
+      <label>Factors from</label><span>${normSummary(p.norm)} <button class="btn" data-act="nsub">Choose…</button></span>
       ${p.norm.method === "sltmm" ? `<label>TMM factors</label><span>${sel("norm.tmmFrom", { measured: "measured values (pipeline)", imputed: "imputed table (app)" }, p.norm.tmmFrom)}</span>` : ""}</div>
       <button class="btn" data-act="bench:norm">Compare all methods</button> <span class="ev">${PROC.benchBusy === "norm" ? "running…" : ""}</span>${applyBar("norm")}`),
     stepCard("impute", "3. Impute", esc(IMPS[p.impute.method]) + notApplied("impute"), `
@@ -916,16 +1017,16 @@ function renderProcess() {
   const diffs = A && PROC.pin.params ? diffParams(PROC.pin.params, st.proc) : [];
   v.innerHTML = `<div class="split-h grow">
     <div class="pane" style="width:440px"><div class="pane-title">Processing steps <span class="ev">click a step for its settings and plots</span>
-      ${anyPending() ? `<button class="btn primary" data-act="p-apply" style="margin-left:auto" title="Recompute the chain with the changed settings">Apply changes</button>` : ""}<button class="btn" data-act="proc-reset" ${anyPending() ? "" : `style="margin-left:auto"`}>Recommended settings</button>${ENGINE ? `<button class="btn primary" data-act="save-results" title="Write these results, their settings and the design into the .html file, so anyone who opens it sees them without the engine">Save results into the file</button>` : ""}</div>
+      ${anyPending() ? `<button class="btn primary" data-act="p-apply" style="margin-left:auto" title="Recompute the chain with the changed settings">Apply changes</button>` : ""}<span class="ev" ${anyPending() ? "" : `style="margin-left:auto"`} title="${myDefaults() ? `saved ${esc(UDEF.saved || "")}` : "none saved yet: the starting values (filters off, all precursors for the factors)"}">My defaults:</span><button class="btn" data-act="p-usedef" title="Put your saved defaults into the steps (then Apply)">Use</button><button class="btn" data-act="p-savedef" title="Save the settings shown in every step as your own defaults; new experiments start with them">Save these</button>${ENGINE ? `<button class="btn primary" data-act="save-results" title="Write these results, their settings and the design into the .html file, so anyone who opens it sees them without the engine">Save results into the file</button>` : ""}</div>
       <div class="pane-body pcards">${savedBanner()}${cards}</div></div>
     <div class="split-v grow">
       <div class="pane"><div class="pane-title">Downstream effect ${A ? `<span class="badge">A = pinned version</span>` : ""}
         <button class="btn" data-act="pin">${A ? "Pin current as A again" : "Pin current as A"}</button>${A ? `<button class="btn" data-act="restoreA">Go back to A</button><button class="btn" data-act="unpin">Clear A</button>` : ""}
         <span class="ev">Pin a version, change any setting, and compare both here and in the plots.</span></div>
-        <div class="pane-body" style="padding:2px 8px;max-height:330px">${strip}${diffs.length ? `<div class="plotnote">A differs from the current settings in: <b>${diffs.map(esc).join("; ")}</b></div>` : ""}</div></div>
+        <div class="pane-body" style="padding:2px 8px;max-height:330px">${strip}${r?.checks?.length ? `<div class="plotnote" style="color:#8a5a00"><b>Checks:</b> ${r.checks.map(esc).join(" · ")}</div>` : ""}${diffs.length ? `<div class="plotnote">A differs from the current settings in: <b>${diffs.map(esc).join("; ")}</b></div>` : ""}</div></div>
       <div class="pane grow"><div class="pane-title" id="procplots-title"></div><div class="tabbody"><div class="plots" id="procplots"></div></div></div>
     </div></div>`;
-  if (PROC.readOnly) $$("[data-p], [data-fon], [data-act^='f-'], [data-act^='p-'], [data-act^='bench:'], [data-act='proc-reset'], [data-act='pin']", v).forEach(el => el.disabled = true);
+  if (PROC.readOnly) $$("[data-p], [data-fon], [data-act^='f-'], [data-act^='p-'], [data-act^='bench:'], [data-act='pin']", v).forEach(el => el.disabled = true);
   // a filter switched on opens its Settings window; nothing runs until Apply filters
   $$("[data-fon]", v).forEach(el => el.onchange = () => {
     const F = FILTERS.find(x => x.key === el.dataset.fon); editFilter(f => F.set(f, el.checked));
@@ -1025,6 +1126,61 @@ function volcanoDraw(el, x, W) {
   el.insertAdjacentHTML("beforeend", `<div class="plotnote"><b style="color:#2e9d2e">${s.upA + s.downA}</b> significant after BH · <b style="color:#b38f00">${s.up + s.down}</b> on raw p (${s.up} up, ${s.down} down) · ${s.tested.toLocaleString()} proteins tested (missing factor ≥ ${x.params.stats.mf})</div>`);
 }
 /* compare every method of one step (other settings as they are now), in the second worker */
+/* the Factors from window: rules to leave precursors out, rules to use only some; a word search ticks only the added material */
+function normDialog(keep = {}) {
+  const n = pdraft().norm, R = { exclude: n.exclude || [], include: n.include || [] }, ps = protStats(), M = normMask(n), ptm = ptmRun();
+  const rowsOf = rule => R[rule].map((e, k) => { const bad = badPattern(e);
+    return `<div style="display:flex;gap:6px;align-items:center;margin:3px 0"><select data-nr="${rule}:${k}:field">${Object.entries(NORM_FIELDS).map(([f, l]) => `<option value="${f}" ${f === e.field ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      ${e.field === "contam" ? `<span class="ev" style="flex:1">${CONTAM.size} protein groups (View → Contaminant List)</span>` : `<input data-nr="${rule}:${k}:pattern" value="${esc(e.pattern)}" style="flex:1;font-family:monospace" placeholder="text or regular expression, not case sensitive">`}
+      ${e.label ? `<span class="ev">${esc(e.label)}</span>` : ""}<button class="btn" data-nrdel="${rule}:${k}" title="Remove this rule">×</button></div>${bad ? `<div style="color:#c0392b;margin-left:4px">Not a valid pattern: ${esc(bad)}</div>` : ""}`; }).join("") || `<p class="ev" style="margin:3px 0">none</p>`;
+  // preview: proteins left out (or, with use-only rules, the proteins used)
+  const usedP = new Int32Array(P.length), allP = ps.np; let used = 0;
+  if (M) for (let i = 0; i < N; i++) if (M[i]) { used++; usedP[PR.p[i]]++; }
+  const inc = normRules(n).include.length, list = !M ? [] : P.map((q, i) => i).filter(i => inc ? usedP[i] > 0 : usedP[i] < allP[i]).sort((a, b) => ps.rank[a] - ps.rank[b]);
+  const ptab = (ids, cols) => `<table class="grid" style="width:100%"><tr><th>Gene</th><th>Protein group</th><th>Description</th><th>Organism</th><th>Added material?</th>${cols}</tr>${ids.slice(0, 150).map(i => `<tr><td>${esc(P[i].gene)}</td><td>${esc(P[i].g)}</td><td>${esc(P[i].desc)}</td><td>${esc(P[i].org)}</td><td class="ev">${esc(addedWhy(i) || "no: the sample's own")}</td><td class="num">${inc ? usedP[i] : allP[i] - usedP[i]} of ${allP[i]}</td></tr>`).join("")}</table>${ids.length > 150 ? `<p class="ev">… and ${ids.length - 150} more</p>` : ""}`;
+  // word search
+  const q = (keep.q || "").trim().toLowerCase();
+  const found = q.length < 2 ? [] : P.map((x, i) => i).filter(i => `${P[i].gene} ${P[i].g} ${P[i].n} ${P[i].desc} ${P[i].org}`.toLowerCase().includes(q)).sort((a, b) => (!!addedWhy(b) - !!addedWhy(a)) || ps.rank[a] - ps.rank[b]).slice(0, 60);
+  const ftab = found.length ? `<table class="grid" style="width:100%;margin-top:4px"><tr><th></th><th>Gene</th><th>Protein group</th><th>Description</th><th>Organism</th><th>Added material?</th><th>Precursors</th></tr>${found.map(i => `<tr><td><input type="checkbox" data-nf="${i}" ${addedWhy(i) ? "checked" : ""}></td><td>${esc(P[i].gene)}</td><td>${esc(P[i].g)}</td><td>${esc(P[i].desc)}</td><td>${esc(P[i].org)}</td><td class="ev">${esc(addedWhy(i) || "no: the sample's own")}</td><td class="num">${allP[i]}</td></tr>`).join("")}</table>
+      <div class="acts" style="margin:6px 0"><button class="btn" data-nfadd="exclude">Leave out the ticked proteins</button> <button class="btn" data-nfadd="include">Use only the ticked proteins</button>
+      <span class="ev">Ticked to start: the added material (contaminant list and spike-ins). The sample's own proteins that share the word are not ticked.</span></div>`
+    : q.length >= 2 ? `<p class="ev">No protein matches “${esc(q)}”.</p>` : "";
+  modal("Normalization: the precursors used to calculate the factors", `<div style="max-width:1150px">
+    <p>The factors are calculated from these precursors and then applied to <b>all</b> precursors. Leave out what was added to the samples and
+      does not follow the sample amount (digestion trypsin, keratins from handling, spike-ins whose amount varies by design). In an enrichment run
+      (phospho, ubiquitin) use only the precursors that carry the enriched modification.${ptm ? ` <b>This looks like a ${esc(ptm.name)} run</b>: ${ptm.n.toLocaleString()} of ${N.toLocaleString()} precursors carry it.` : ""}</p>
+    <div style="padding:8px 10px;background:#f6f8fb;border:1px solid #dde;margin:8px 0">
+      <b>Find proteins by a word</b> (gene, accession, name, description, organism):
+      <input id="nfq" value="${esc(keep.q || "")}" placeholder="e.g. casein, keratin, trypsin, ADH" style="width:280px"> ${ftab}</div>
+    <div><div style="margin-bottom:8px"><b>Leave out</b> the precursors that match any of these
+      <button class="btn" data-nradd="exclude" style="margin-left:6px">+ Rule</button>${rowsOf("exclude")}</div>
+      <div style="flex:1"><b>Use only</b> the precursors that match any of these
+      <button class="btn" data-nradd="include" style="margin-left:6px">+ Rule</button>${rowsOf("include")}</div></div>
+    <div style="margin:8px 0"><b>Ready-made rules:</b> ${NORM_PRESETS.map((x, k) => `<button class="btn" data-npre="${k}" style="margin:2px">${x.rule === "exclude" ? "Leave out" : "Use only"}: ${esc(x.label)}</button>`).join("")}
+      ${ptm ? `<button class="btn" data-nptm="1" style="margin:2px">Use only: ${esc(ptm.name)} precursors</button>` : ""}
+      <button class="btn" data-nclear="1" style="margin:2px">Use all precursors</button></div>
+    <div class="yellowbox small"><b>Used for the factors:</b> ${M ? `${used.toLocaleString()} of ${N.toLocaleString()} precursors (before filtering)` : `all ${N.toLocaleString()} precursors`}.
+      ${M && used < 20 ? `<b style="color:#c0392b">Fewer than 20 precursors: the chain would fall back to all precursors.</b>` : ""}</div>
+    ${M ? `<details ${list.length <= 40 ? "open" : ""}><summary><b>${inc ? "Proteins used" : "Proteins left out"}</b> (${list.length.toLocaleString()})</summary>${ptab(list, `<th>${inc ? "Precursors used" : "Precursors left out"}</th>`)}</details>` : ""}
+    <div class="acts" style="margin-top:8px"><button class="btn primary" id="ndok">OK</button> <span class="ev">Nothing is recomputed until you press <b>Apply</b>.</span></div></div>`);
+  $(".modal-box").style.width = "min(1250px, 96vw)";
+  const edit = fn => { editProc(d => { d.norm.exclude = d.norm.exclude || []; d.norm.include = d.norm.include || []; fn(d.norm); stampNorm(d); }); normDialog({ q: $("#nfq")?.value }); };
+  $("#nfq").oninput = () => { clearTimeout(normDialog.t); normDialog.t = setTimeout(() => { const v = $("#nfq").value; normDialog({ q: v }); const el = $("#nfq"); el.focus(); el.setSelectionRange(v.length, v.length); }, 250); };
+  $$("#modal-body [data-nr]").forEach(el => el.onchange = () => { const [rule, k, f] = el.dataset.nr.split(":"); edit(x => { x[rule][+k][f] = el.value; if (f !== "label") delete x[rule][+k].label; }); });
+  $$("#modal-body [data-nrdel]").forEach(el => el.onclick = () => { const [rule, k] = el.dataset.nrdel.split(":"); edit(x => x[rule].splice(+k, 1)); });
+  $$("#modal-body [data-nradd]").forEach(el => el.onclick = () => edit(x => x[el.dataset.nradd].push({ field: "description", pattern: "" })));
+  $$("#modal-body [data-npre]").forEach(el => el.onclick = () => { const pr = NORM_PRESETS[+el.dataset.npre];
+    edit(x => { if (!x[pr.rule].some(e => e.field === pr.field && e.pattern === pr.pattern)) x[pr.rule].push({ field: pr.field, pattern: pr.pattern, label: pr.label.split(":")[0].split(" (")[0] }); }); });
+  $$("#modal-body [data-nptm]").forEach(el => el.onclick = () => edit(x => { if (!x.include.some(e => e.field === "modification")) x.include.push({ field: "modification", pattern: ptm.pattern, label: `${ptm.name} precursors` }); }));
+  $$("#modal-body [data-nclear]").forEach(el => el.onclick = () => edit(x => { x.exclude = []; x.include = []; }));
+  $$("#modal-body [data-nfadd]").forEach(el => el.onclick = () => {
+    const ids = $$("#modal-body [data-nf]").filter(c => c.checked).map(c => +c.dataset.nf); if (!ids.length) return;
+    const accs = [...new Set(ids.flatMap(i => P[i].g.split(";")))].map(a => a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const word = ($("#nfq").value || "").trim();
+    edit(x => x[el.dataset.nfadd].push({ field: "accession", pattern: `(^|;)(${accs.join("|")})(;|$)`, label: `${word ? `“${word}”: ` : ""}${ids.length} protein group${ids.length > 1 ? "s" : ""} (${ids.slice(0, 4).map(i => P[i].gene || P[i].acc).join(", ")}${ids.length > 4 ? ", …" : ""})` })); });
+  $("#ndok").onclick = () => $("#modal").classList.add("hidden");
+}
+
 function benchTable(step, names) {
   const b = PROC.benchRes[step];
   if (!b) return card("Compare all methods", `<div class="plotnote">Runs the whole chain once per method with your other settings and lists the effect on the final results. <button class="btn" data-act="bench:${step}">Compare all methods</button></div>`, "", null);
@@ -1066,14 +1222,14 @@ function savedBanner() {
   return `<div class="yellowbox small"><b>Saved in this file</b> on ${esc(s.time)}: ${what}.${sameAsSaved() ? " These are the current settings." : ` <button class="btn" data-act="saved-restore">${ENGINE ? "Restore the saved settings" : "Back to the saved results"}</button>`}</div>`;
 }
 async function saveMyDefaults() {
-  const f = fdraft();
-  if (!ENGINE) { UDEF = { ...(UDEF || {}), filter: f, saved: new Date().toLocaleString() }; localStorage.setItem("quantview:defaults", JSON.stringify(UDEF));
-    $("#statusbar").textContent = "Saved these filters as your defaults in this browser (with the QuantView engine they are saved for your computer account)."; render(); return; }
+  const d = JSON.parse(JSON.stringify(pdraft())); delete d.stats.num; delete d.stats.den; delete d.norm.subset; delete d.filter.cvGroup;   // the comparison and the CV group belong to the experiment
+  if (!ENGINE) { UDEF = { ...(UDEF || {}), proc: d, saved: new Date().toLocaleString() }; localStorage.setItem("quantview:defaults", JSON.stringify(UDEF));
+    $("#statusbar").textContent = "Saved these settings as your defaults in this browser (with the QuantView engine they are saved for your computer account)."; render(); return; }
   $("#statusbar").textContent = "Saving your defaults" + (PROC.busy ? " (after the calculation that is running)…" : "…");
   try {
-    const r = await fetch("api/defaults", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ set: { filter: f } }) });
+    const r = await fetch("api/defaults", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ set: { proc: d } }) });
     const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
-    UDEF = j.defaults; $("#statusbar").textContent = `Saved these filters as your defaults (${j.path}). New experiments start with them.`; render();
+    UDEF = j.defaults; $("#statusbar").textContent = `Saved these settings as your defaults (${j.path}). New experiments start with them.`; render();
   } catch (e) { $("#statusbar").textContent = "Could not save your defaults: " + e.message; }
 }
 async function saveResults() {
@@ -1092,10 +1248,13 @@ async function saveResults() {
 function procAction(a) {
   if (a.startsWith("fset:")) { filterDialog(a.slice(5)); return true; }
   if (a === "p-apply") { applyProc(); return true; }
+  if (a === "nsub") { normDialog(); return true; }
+  if (a === "p-usedef") { editProc(d => { const D0 = defaultProc(); for (const k of ["filter", "norm", "impute", "rollup"]) d[k] = D0[k]; Object.assign(d.stats, { ...D0.stats, num: d.stats.num, den: d.stats.den }); });
+    if (!ENGINE) { dropROnly(); persist(); render(); } return true; }
+  if (a === "p-savedef") { saveMyDefaults(); return true; }
   if (a === "p-discard") { st.pdraft = null; persist(); render(); return true; }
   if (a === "f-alloff") { editFilter(f => Object.assign(f, filterOff(), { cvGroup: f.cvGroup })); return true; }
-  if (a === "f-usedef") { if (UDEF?.filter) editFilter(f => Object.assign(f, filterOff(), UDEF.filter)); return true; }
-  if (a === "f-savedef") { saveMyDefaults(); return true; }
+
   if (a === "save-results") { saveResults(); return true; }
   if (a === "new-experiment") {
     if (ENGINE && ENGINE.start) location.href = "new";

@@ -86,3 +86,9 @@ on/off switches (`minOn`, `groupOn`) in chain.R and process.js; R and JS agree o
 169,704 kept). Each filter has a Settings window (explanation + options), opened when it is switched on.
 Same Apply / Discard on Normalize, Impute, Roll up and Statistics (user, 2026-12-09): one draft for the whole chain (`st.pdraft`);
 changing two steps and applying runs the chain once (11504: median + Perseus -> 1006 up / 306 down only after Apply).
+
+## Normalize: no lab defaults, Factors from rules, run log (2026-12-09)
+User: no overall defaults (each analyst's own, now for every step); pick the precursors to leave out or to use only; "casein"
+means the bovine spike, not casein kinases (the word search ticks only added material and stores exact accessions); PTM runs
+normalize on the modified precursors only (11485 phospho: detected, 82,581 of 195,025). Checked: ADH-only factors identical in R and JS.
+User: "the code does the heavy lifting but Claude should be monitoring": runChecks() + `<file>.log.jsonl` (POST /api/log).

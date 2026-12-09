@@ -46,7 +46,16 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   change a setting, compare. "Compare all methods" runs the chain once per method. QC can show raw or processed data.
 - Every Process step edits a draft (`st.pdraft`, one for the whole chain because limpa couples impute, roll up and test):
   steps with changes say "changes not applied"; **Apply** (in the step, or "Apply changes" in the pane title) recomputes once,
-  Discard drops the draft. Recommended settings, Go back to A and Restore saved apply at once.
+  Discard drops the draft. Go back to A and Restore saved apply at once.
+- No shared ("lab") defaults: each analyst's own, for every step ("My defaults: Use / Save these" in the steps pane; engine:
+  `~/.config/quantview/defaults.json` key `proc`). Without saved defaults: filters off, factors from every precursor.
+- Normalize "Factors from" (Choose…): Leave-out rules and Use-only rules (DPDP norm_exclude / norm_include), each a field
+  (accession, gene, name, description with org=, peptide sequence, modification, contaminant list) + a case-insensitive pattern.
+  A word search ("casein") ticks only the added material (contaminant list, spike-ins), not the sample's own proteins that share
+  the word (casein kinases), and stores the ticked accessions exactly. Enrichment runs (>= 30% of precursors phospho / GlyGly /
+  acetyl-K) start with "use only the modified precursors". The rule set's mask is sent with the chain input (`norm.subset` = its key).
+- Monitoring: every applied run is appended to `<file>.log.jsonl` next to the .html (what changed, settings, results, checks);
+  the checks also show under the effect strip. Claude reads this log while the analyst works and points out problems.
 - Filter step: every filter starts off; one row per filter (switch, summary, removed count, Settings… window with the
   explanation and options, opened when a filter is switched on). Changes are a draft: nothing recomputes until **Apply filters**
   (Discard drops the draft). "Save these as my defaults" stores the analyst's own set (engine: `~/.config/quantview/defaults.json`

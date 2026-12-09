@@ -72,6 +72,8 @@ defaults_handle <- function(req, method) {
   jresp(200L, list(ok = TRUE, defaults = d, path = DEFAULTS_PATH))
 }
 
+run_log <- function() sub("\\.html$", ".log.jsonl", html_path)   # next to the experiment file
+
 handle <- function(req) {
   if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
   path <- req$PATH_INFO; method <- req$REQUEST_METHOD
@@ -80,7 +82,7 @@ handle <- function(req) {
   if (!is.null(START_DIR) && (is.null(html_path) || path == "/new" || path %in% START_APIS)) return(start_handle(req, path, method))
   if (method == "GET" && path %in% c("/", "/index.html"))
     return(resp(200L, readBin(html_path, "raw", file.info(html_path)$size), "text/html; charset=utf-8"))
-  if (method == "GET" && path == "/api/ping") return(jresp(200L, c(ENGINE, list(file = basename(html_path), loaded = STATE$input$id, start = START_DIR))))
+  if (method == "GET" && path == "/api/ping") return(jresp(200L, c(ENGINE, list(file = basename(html_path), loaded = STATE$input$id, start = START_DIR, log = if (!is.null(html_path)) run_log()))))
   if (method == "POST" && path == "/api/init") {
     msg <- wire_unpack(read_body(req)); id <- msg$header$id
     if (!identical(id, STATE$input$id)) { STATE$input <- wire_input(msg); qv_clear_cache()
@@ -103,6 +105,12 @@ handle <- function(req) {
     r <- tryCatch(save_design(q), error = function(e) list(error = conditionMessage(e)))
     if (is.null(r$error)) log_line("design saved: ", paste(r$wrote, collapse = ", ")) else log_line("design save failed: ", r$error)
     return(jresp(if (is.null(r$error)) 200L else 500L, r))
+  }
+  if (method == "POST" && path == "/api/log") {   # one line per applied run (settings changed, results, warnings) for Claude to monitor
+    e <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE); e$file <- basename(html_path)
+    cat(as.character(toJSON(e, auto_unbox = TRUE, digits = NA, null = "null", na = "null")), "\n", sep = "", file = run_log(), append = TRUE)
+    if (length(e$warnings)) log_line("checks: ", paste(unlist(e$warnings), collapse = " | "))
+    return(jresp(200L, list(ok = TRUE, log = run_log())))
   }
   if (method == "POST" && path == "/api/save") {
     q <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE)
