@@ -44,5 +44,12 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
 - Process: the DPDP chain (filter, normalize, impute, roll up, statistics preview), computed by the R engine (`serve`; limpa and vsn only there) or, with the file opened directly, by the in-page fallback. Each step card has
   settings, a recommendation with its reason and before/after plots; the strip shows the effect on the final results. Pin A,
   change a setting, compare. "Compare all methods" runs the chain once per method. QC can show raw or processed data.
+- Every Process step edits a draft (`st.pdraft`, one for the whole chain because limpa couples impute, roll up and test):
+  steps with changes say "changes not applied"; **Apply** (in the step, or "Apply changes" in the pane title) recomputes once,
+  Discard drops the draft. Recommended settings, Go back to A and Restore saved apply at once.
+- Filter step: every filter starts off; one row per filter (switch, summary, removed count, Settings… window with the
+  explanation and options, opened when a filter is switched on). Changes are a draft: nothing recomputes until **Apply filters**
+  (Discard drops the draft). "Save these as my defaults" stores the analyst's own set (engine: `~/.config/quantview/defaults.json`
+  via `/api/defaults`, override with `$QUANTVIEW_DEFAULTS`; offline: browser storage); new experiments start from it.
 - Show the analyst every QC tab and the Process plots, say what you see; the analyst decides. Compare / Publish come next.
 - Reads Spectronaut pivot (wide) reports in phase 1; DIA-NN and long reports come later.

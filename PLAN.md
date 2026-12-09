@@ -77,3 +77,12 @@ See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings
   (`make`; then the engine serves the file at /, the page stays at /new).
 - 11504 from only the TSV: project 11504 -> order 11528 -> groups 9_14_51 / 9_14_55 + SPQC x3; renamed 51C / 55Ex = the hand-made sheet.
   Built 14.8 MB in 4 s; default chain in R (limpa) 30 s first run (DPC-Quant 28 s).
+
+## Filter step: Apply button, all off, own defaults (2026-12-09)
+User: "should not reprocess on each change ... a button to accept changes. All Filters should start off. a user should have a set
+of defaults that are specific to them." Filter edits are a draft (`st.fdraft`) applied with Apply filters; `filterOff()` = all off;
+per-account defaults in `~/.config/quantview/defaults.json` (`/api/defaults`, server.R). Measured-in-N and %-of-one-group got
+on/off switches (`minOn`, `groupOn`) in chain.R and process.js; R and JS agree on 11504 (min 2 + misaligned: 456 / 204 / 0 removed,
+169,704 kept). Each filter has a Settings window (explanation + options), opened when it is switched on.
+Same Apply / Discard on Normalize, Impute, Roll up and Statistics (user, 2026-12-09): one draft for the whole chain (`st.pdraft`);
+changing two steps and applying runs the chain once (11504: median + Perseus -> 1006 up / 306 down only after Apply).

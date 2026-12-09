@@ -399,8 +399,9 @@ const QP = (() => {
     const step = (name, test) => { const before = keep.length; keep = keep.filter(test); steps.push({ name, removed: before - keep.length, left: keep.length }); };
     steps.push({ name: "Precursors in the report (after the q-value cutoff)", left: keep.filter(i => cnt(i) > 0).length });
     if (p.dropContam) step("Contaminants removed", i => !flags[i]);
-    step(`Measured in at least ${p.minAll} samples`, i => cnt(i) >= p.minAll);
-    step(`Measured in at least ${p.groupPct}% of one group`, i => groups.some(g => g.cols.filter(j => X[i * m + j] === X[i * m + j]).length / g.cols.length >= p.groupPct / 100));
+    const minOn = p.minOn !== false, groupOn = p.groupOn !== false;   // switchable (2026-12-09); settings saved before have them on
+    if (minOn) step(`Measured in at least ${p.minAll} samples`, i => cnt(i) >= p.minAll);
+    if (groupOn) step(`Measured in at least ${p.groupPct}% of one group`, i => groups.some(g => g.cols.filter(j => X[i * m + j] === X[i * m + j]).length / g.cols.length >= p.groupPct / 100));
     let misCut = null, misFlag = 0;
     if (p.misaligned) {
       let s = 0, s2 = 0, k = 0; for (let x = 0; x < n * m; x++) { const v = X[x]; if (v === v) { const l = Math.log2(v); s += l; s2 += l * l; k++; } }
@@ -408,7 +409,7 @@ const QP = (() => {
       const flagged = i => groups.some(g => { let na = 0, sum = 0, c = 0; for (const j of g.cols) { const v = X[i * m + j]; if (v === v) { sum += v; c++; } else na++; }
         const pct = 100 * na / g.cols.length; return pct > p.misCut && pct < 100 && sum / c >= misCut; });
       step(`Misaligned (a group > ${p.misCut}% missing but intense)`, i => !flagged(i));
-      step(`Measured in at least ${p.minAll} samples (again)`, i => cnt(i) >= p.minAll);
+      if (minOn) step(`Measured in at least ${p.minAll} samples (again)`, i => cnt(i) >= p.minAll);
     }
     if (p.cv) { const g = groups.find(g => g.name === p.cvGroup); if (g) step(`${g.name} CV below ${p.cvMax}%`, i => { const v = g.cols.map(j => X[i * m + j]).filter(x => x === x); if (v.length < 2) return true;
       const mu = v.reduce((a, b) => a + b, 0) / v.length, sd = Math.sqrt(v.reduce((a, b) => a + (b - mu) ** 2, 0) / (v.length - 1)); return 100 * sd / mu < p.cvMax; }); }

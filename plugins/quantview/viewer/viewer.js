@@ -23,6 +23,9 @@ try {
   return;
 }
 const ENGINE = await QW.ping();   // the R engine, when the page came from it
+// this computer account's own defaults (the engine keeps them in ~/.config/quantview/defaults.json; without it, this browser's)
+let UDEF = null;
+try { UDEF = ENGINE ? (await (await fetch("api/defaults", { cache: "no-store" })).json()).defaults : JSON.parse(localStorage.getItem("quantview:defaults") || "null"); } catch (e) { }
 $("#loading").remove();
 
 const S = D.samples, m = S.length, N = D.prec.n, P = D.proteins, PR = D.prec;
@@ -82,7 +85,7 @@ function designChanged() {
   }, 500);
 }
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
+  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
 }
 (location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
   if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
@@ -599,10 +602,15 @@ function coupleLimpa(P, step) {
   if (P.stats.test === "dpcde" && P.rollup.method !== "limpa") P.stats.test = "moderated";
   return P;
 }
+// every filter off (user, 2026-12-09: filters start off; each analyst can save their own defaults)
+function filterOff() {
+  return { noise: "none", noiseMode: "dynamic", noiseValue: 1, minOn: false, minAll: 2, groupOn: false, groupPct: 50, misaligned: false, misCut: 50, misSD: 0.5,
+           cv: false, cvGroup: (st.design.groups.find(g => g.spqc) || {}).name || "", cvMax: 50, quality: false, qualMin: 300, qualIntensity: 500, qualSD: 50,
+           spqcRatio: false, spqcAcc: 50, spqcIntensity: 500, dropContam: false };
+}
 function defaultProc() {
   const gs = st.design.groups.filter(g => !g.spqc && st.design.samples.some(s => s.group === g.name && s.include));
-  return { filter: { noise: "none", noiseValue: 1, minAll: 2, groupPct: 50, misaligned: true, misCut: 50, misSD: 0.5, cv: false, cvGroup: (st.design.groups.find(g => g.spqc) || {}).name || "", cvMax: 50,
-             quality: false, qualMin: 300, qualIntensity: 500, qualSD: 50, spqcRatio: false, spqcAcc: 50, spqcIntensity: 500, dropContam: false },
+  return { filter: { ...filterOff(), ...(UDEF?.filter || {}) },
     norm: { method: "sltmm", subset: "exclude", tmmFrom: "measured" }, impute: { method: ENGINE ? "limpa" : "perseus", missCut: 50, bottomX: 2, shift: 1.8, width: 0.3 },
     rollup: { method: ENGINE ? "limpa" : "sum", topn: 3, maxlfqScale: false },
     stats: { num: gs[1]?.name || "", den: gs[0]?.name || "", test: ENGINE ? "dpcde" : "welch", fc: 1.5, p: 0.05, adj: false, mf: 0.6 } };
@@ -612,8 +620,8 @@ const PROC = { w: null, bench: null, id: 0, latest: 0, version: 0, res: null, pi
 const sameAsSaved = () => SAVED && JSON.stringify(st.proc) === JSON.stringify(SAVED.meta.params);
 PROC.readOnly = !ENGINE && !!SAVED && sameAsSaved();   // offline with the saved settings: show the saved R results, settings read-only
 function savedResult() { const r = SAVED.res; r.params = JSON.parse(JSON.stringify(SAVED.meta.params)); r.metrics = metricsOf(r); r.saved = true; return r; }
-function dropROnly() { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(st.proc[a][b])) st.proc[a][b] = defaultProc()[a][b]; } coupleLimpa(st.proc, "impute"); }
-if (!ENGINE && !PROC.readOnly) { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(st.proc[a][b])) st.proc[a][b] = defaultProc()[a][b]; } coupleLimpa(st.proc, "impute"); }
+function dropROnly() { for (const P of [st.proc, st.pdraft].filter(Boolean)) { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(P[a][b])) P[a][b] = defaultProc()[a][b]; } coupleLimpa(P, "impute"); } }
+if (!ENGINE && !PROC.readOnly) dropROnly();
 let RTMED = null;
 function rtMedian() {
   if (RTMED) return RTMED; RTMED = new Float64Array(N);
@@ -643,9 +651,10 @@ function procInit() {   // (re)send the input: on load, and when samples, groups
   const send = w => w && w.postMessage({ type: "init", input: INPUT });
   if (!PROC.w) PROC.w = ENGINE ? QW.serverWorker(onResult) : newWorker(onResult); if (!PROC.bench) PROC.bench = ENGINE ? QW.serverWorker(onBench) : newWorker(onBench);
   send(PROC.w); send(PROC.bench); PROC.benchRes = {};
-  const gn = INPUT.groups.filter(g => !g.spqc).map(g => g.name);   // keep the comparison valid
-  if (!gn.includes(st.proc.stats.num) || !gn.includes(st.proc.stats.den) || st.proc.stats.num === st.proc.stats.den) { st.proc.stats.num = gn[1] || ""; st.proc.stats.den = gn[0] || ""; }
-  if (!INPUT.groups.some(g => g.name === st.proc.filter.cvGroup)) st.proc.filter.cvGroup = (INPUT.groups.find(g => g.spqc) || {}).name || "";
+  const gn = INPUT.groups.filter(g => !g.spqc).map(g => g.name);   // keep the comparison valid (in the applied settings and the draft)
+  for (const P of [st.proc, st.pdraft].filter(Boolean)) {
+    if (!gn.includes(P.stats.num) || !gn.includes(P.stats.den) || P.stats.num === P.stats.den) { P.stats.num = gn[1] || ""; P.stats.den = gn[0] || ""; }
+    if (!INPUT.groups.some(g => g.name === P.filter.cvGroup)) P.filter.cvGroup = (INPUT.groups.find(g => g.spqc) || {}).name || ""; }
   procRun(); if (PROC.pin) procRun(PROC.pin.params, "A");
 }
 let runTimer = null;
@@ -734,8 +743,8 @@ const chk = (path, v) => `<input type="checkbox" data-p="${path}" ${v ? "checked
 const sel = (path, o, v) => `<select data-p="${path}">${Object.entries(o).map(([k, l]) => { const off = !ENGINE && (R_ONLY[path] || []).includes(k);
   return `<option value="${k}" ${k == v ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}${off ? " (needs the R engine)" : ""}</option>`; }).join("")}</select>`;
 function recommend(step) {
-  const p = st.proc, r = PROC.res, rec = { };
-  if (step === "filter") return { text: `Lab defaults: measured in ≥ 2 samples, ≥ 50% of one group, misaligned filter on (target dataset). In the triple-spike benchmark the misaligned filter was a small gain; the app's precursor-quality filter was harmful, so it stays off.`, ok: p.filter.minAll === 2 && p.filter.groupPct === 50 && p.filter.misaligned && !p.filter.quality };
+  const p = pdraft(), r = anyPending() ? null : PROC.res, rec = { };   // judged on the settings shown (the draft); result numbers only once applied
+  if (step === "filter") return { text: `Filters start off: turn on the ones this dataset needs, then <b>Apply filters</b>. DPDP lab practice is measured in ≥ 2 samples, ≥ 50% of one group and the misaligned filter. In the triple-spike benchmark the misaligned filter was a small gain and the app's precursor-quality filter was harmful.`, ok: !filterPending() };
   if (step === "norm") {
     const b = PROC.benchRes.norm, spqc = INPUT?.groups.find(g => g.spqc)?.name;
     let best = null; if (b && spqc) { const ok = Object.entries(b).filter(([k, x]) => x.metrics && k !== "none"); ok.sort((x, y) => x[1].metrics.cv[spqc] - y[1].metrics.cv[spqc]); best = ok[0]; }
@@ -756,56 +765,158 @@ function recommend(step) {
     : { text: `Welch t-test, ${cut}. With 3 replicates the moderated t (limma) borrows variance across proteins and is usually more powerful.`, ok: p.stats.test === "welch" && p.stats.fc === 1.5 && p.stats.p === 0.05 };
   return rec;
 }
+/* ---------- Filter step: a draft the analyst edits (rows + Settings windows), applied with one button ---------- */
+/* every step's settings are a draft (st.pdraft, a copy of st.proc); nothing recomputes until Apply. One draft for the whole
+   chain because the steps are coupled (limpa in Impute also sets the roll up and the test). */
+const pdraft = () => st.pdraft || JSON.parse(JSON.stringify(st.proc));
+const pending = step => !!st.pdraft && JSON.stringify(st.pdraft[step]) !== JSON.stringify(st.proc[step]);
+const STEPS = { filter: "Filter", norm: "Normalize", impute: "Impute", rollup: "Roll up", stats: "Statistics" };
+const anyPending = () => Object.keys(STEPS).some(pending);
+function editProc(fn) { const d = pdraft(); fn(d); st.pdraft = JSON.stringify(d) === JSON.stringify(st.proc) ? null : d; persist(); render(); }
+function applyProc() { if (st.pdraft) { st.proc = st.pdraft; st.pdraft = null; persist(); procRun(); render(); } }
+function applyBar(step) {   // Apply / Discard under a step's settings
+  const pend = pending(step), others = Object.keys(STEPS).filter(k => k !== step && pending(k)).map(k => STEPS[k]);
+  return `<div class="acts" style="margin:8px 0 4px;display:flex;gap:6px;align-items:center">
+      <button class="btn primary" data-act="p-apply" ${pend || others.length ? "" : "disabled"}>${step === "filter" ? "Apply filters" : "Apply"}</button>
+      <button class="btn" data-act="p-discard" ${pend || others.length ? "" : "disabled"}>Discard changes</button>
+      ${pend || others.length ? `<span style="color:#b36b00">Not applied yet: the results and plots are for the applied settings.${others.length ? ` Apply also applies the changes in ${others.join(", ")}.` : ""}</span>` : ""}</div>`;
+}
+const notApplied = step => pending(step) ? ` · <b style="color:#b36b00">changes not applied</b>` : "";
+const fdraft = () => pdraft().filter;
+const filterPending = () => pending("filter");
+const onv = v => v !== false;   // minOn / groupOn missing in settings saved before 2026-12-09 = on
+const FILTERS = [
+  { key: "noise", name: "Noise", on: f => f.noise !== "none", set: (f, v) => { f.noise = v ? (f.noiseMode || "dynamic") : "none"; },
+    sum: (f, r) => f.noise === "fixed" ? `values below ${fmt(f.noiseValue, 0)} become missing` : `values below the inflection point${r?.noiseAuto ? ` (${fmt(r.noiseAuto, 0)})` : ""} become missing`,
+    step: n => n.startsWith("Noise below"),
+    help: `<p>Sets low values to <b>missing</b> (no rows are removed here). Near the detection limit, quantities are mostly noise; treating them as missing lets the
+      later filters and the imputation handle them.</p><p><b>Dynamic</b>: the cutoff is the inflection point of the sorted intensity curve, where it bends into
+      the noise (the DPDP Noise step). <b>Fixed</b>: a cutoff you type, in the report's intensity units.</p>`,
+    fields: [["Cutoff", "noiseMode", "sel", { dynamic: "Dynamic (inflection point)", fixed: "Fixed value" }], ["Fixed cutoff", "noiseValue", "num", 100, f => f.noiseMode === "fixed"]] },
+  { key: "contam", name: "Contaminants", on: f => !!f.dropContam, set: (f, v) => { f.dropContam = v; }, sum: () => `remove the ${CONTAM.size} protein groups on the contaminant list`,
+    step: n => n.startsWith("Contaminants"), list: true,
+    help: `<p>Removes every precursor of the proteins on the <b>contaminant list</b>, before the other filters. With this off they stay in the data, flagged
+      (View → Hide Contaminants hides them in the plots).</p>` },
+  { key: "min", name: "Measured in ≥ N samples", on: f => onv(f.minOn), set: (f, v) => { f.minOn = v; }, sum: f => `keep precursors measured in at least ${f.minAll} samples`,
+    step: n => /^Measured in at least \d+ samples/.test(n),
+    help: `<p>Keeps a precursor only if it is measured (q-value at or below the cutoff, above the noise) in at least <b>N</b> of the samples in the analysis,
+      SPQC injections included. Removes one-off identifications that cannot be compared.</p>`,
+    fields: [["N (samples)", "minAll", "num", 1]] },
+  { key: "group", name: "≥ % of one group", on: f => onv(f.groupOn), set: (f, v) => { f.groupOn = v; }, sum: f => `keep precursors measured in at least ${f.groupPct}% of one group`,
+    step: n => n.includes("% of one group"),
+    help: `<p>Keeps a precursor if at least one group (SPQC counts as a group) has it measured in at least this share of its samples. A protein present in one
+      condition and absent in another (on/off) is kept, because one group has it.</p>`,
+    fields: [["Share of one group (%)", "groupPct", "num", 5]] },
+  { key: "mis", name: "Misaligned", on: f => !!f.misaligned, set: (f, v) => { f.misaligned = v; },
+    sum: (f, r) => `remove if a group is > ${f.misCut}% missing but its mean is ≥ mean + ${f.misSD} SD${r?.misCut ? ` (${r.misCut.toLocaleString()})` : ""}`,
+    step: n => n.startsWith("Misaligned"),
+    help: `<p>Finds precursors that look like a <b>misaligned peak</b>: in some group most values are missing, yet the values that are there are intense. A real
+      intense signal is rarely missing, so this usually means the peak was picked at the wrong place in some runs.</p>
+      <p>The intensity cutoff is 2^(mean + <i>k</i> × SD) of all log2 values (shown after Apply). A precursor is removed when, in any group, more than the given
+      share of the values is missing (but not all of them) and the mean of the measured values is at or above the cutoff. If <i>Measured in ≥ N samples</i> is on,
+      it runs again afterwards.</p>`,
+    fields: [["Missing in the group more than (%)", "misCut", "num", 5], ["Cutoff: mean + k SD, k =", "misSD", "num", 0.1]] },
+  { key: "cv", name: "Group CV", on: f => !!f.cv, set: (f, v) => { f.cv = v; }, sum: f => `keep precursors with CV below ${f.cvMax}% in ${esc(f.cvGroup || "?")}`,
+    step: n => n.includes("CV below"),
+    help: `<p>Removes precursors whose coefficient of variation (SD / mean, on the raw intensities) in the chosen group is at or above the cutoff. Usually run on
+      the <b>SPQC</b>: the same pooled sample injected several times, so a high CV is measurement noise, not biology. Precursors with fewer than 2 values in
+      that group are kept.</p>`,
+    fields: [["Group", "cvGroup", "sel", () => Object.fromEntries((INPUT?.groups || []).map(g => [g.name, g.name]))], ["CV below (%)", "cvMax", "num", 5]] },
+  { key: "quality", name: "Precursor quality", on: f => !!f.quality, set: (f, v) => { f.quality = v; }, sum: f => `remove if its share of its protein varies > ${f.qualSD}%`,
+    step: n => n.startsWith("Precursor quality"),
+    help: `<p>The DPDP app's precursor-quality filter. For proteins with at least 3 precursors, values below the minimum are ignored and the precursors are
+      ranked by mean intensity. For each precursor above the intensity cutoff and measured in at least 3 samples, its <b>share</b> of the summed intensity of
+      itself and the lower-ranked precursors is computed in each sample; if that share varies (CV) more than the limit, the precursor is removed: it does not
+      move with the rest of its protein.</p><p>In the triple-spike benchmark this filter was <b>harmful</b> (it removed good precursors).</p>`,
+    fields: [["Share varies more than (CV %)", "qualSD", "num", 5], ["Ignore values below", "qualMin", "num", 50], ["Only precursors with mean above", "qualIntensity", "num", 50]] },
+  { key: "spqc", name: "SPQC ratio", on: f => !!f.spqcRatio, set: (f, v) => { f.spqcRatio = v; },
+    sum: f => `remove if the SPQC mean is outside ±${f.spqcAcc}% of the sample mean`, step: n => n.startsWith("SPQC within"),
+    help: `<p>The SPQC is a pool of the samples, so for each precursor its mean should be close to the mean of the samples. A precursor whose SPQC mean (above
+      the intensity cutoff) is more than the given percentage away from the samples' mean is removed: its quantity is not consistent.</p>`,
+    fields: [["Within ± (%)", "spqcAcc", "num", 5], ["Only when the SPQC mean is above", "spqcIntensity", "num", 50]] },
+];
+function filterCard(r) {
+  const f = fdraft(), pend = filterPending(), applied = r?.steps || [];
+  const removed = F => { const x = applied.filter(s => F.step(s.name)); if (!x.length) return "";
+    const n = x.reduce((a, s) => a + (s.removed ?? 0), 0), c = x.reduce((a, s) => a + (s.cells ?? 0), 0);
+    return c ? `${c.toLocaleString()} values set missing` : `${n.toLocaleString()} removed`; };
+  const rows = FILTERS.map(F => { const on = F.on(f);
+    return `<div class="frow" style="padding:3px 0;border-bottom:1px solid #eee">
+      <div style="display:flex;align-items:center;gap:8px">
+        <label style="flex:1;white-space:nowrap"><input type="checkbox" data-fon="${F.key}" ${on ? "checked" : ""}> <b>${F.name}</b></label>
+        <span class="ev" style="white-space:nowrap">${on ? (pend ? "" : removed(F)) : "off"}</span>
+        <button class="btn" data-act="fset:${F.key}">Settings…</button></div>
+      ${on ? `<div class="ev" style="margin:1px 0 2px 22px">${F.sum(f, r)}</div>` : ""}</div>`; }).join("");
+  return `${rows}
+    ${applyBar("filter")}
+    <div class="ev" style="margin:4px 0">My defaults ${UDEF?.filter ? `(saved ${esc(UDEF.saved || "")})` : "(none saved: all filters off)"}:
+      <button class="btn" data-act="f-savedef">Save these as my defaults</button> <button class="btn" data-act="f-usedef" ${UDEF?.filter ? "" : "disabled"}>Use my defaults</button>
+      <button class="btn" data-act="f-alloff">All off</button></div>`;
+}
+function editFilter(fn) { editProc(d => fn(d.filter)); }
+function filterDialog(key) {
+  const F = FILTERS.find(x => x.key === key); if (!F) return;
+  if (F.list) { contamDialog(); return; }
+  const f = fdraft(), fld = ([lab, k, type, opt, show]) => {
+    if (show && !show(f)) return "";
+    const v = f[k];
+    const input = type === "sel" ? `<select data-fd="${k}">${Object.entries(typeof opt === "function" ? opt() : opt).map(([o, l]) => `<option value="${esc(o)}" ${o === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
+      : `<input type="number" data-fd="${k}" value="${v}" step="${opt}" style="width:90px">`;
+    return `<label style="display:block;margin:6px 0">${esc(lab)} ${input}</label>`; };
+  modal(`Filter: ${F.name}`, `<div style="max-width:680px">${F.help}
+    <div style="margin:10px 0;padding:8px 10px;background:#f6f8fb;border:1px solid #dde">
+      <label style="display:block;margin-bottom:6px"><input type="checkbox" id="fdon" ${F.on(f) ? "checked" : ""}> <b>Use this filter</b></label>
+      ${(F.fields || []).map(fld).join("")}<div class="ev">Now: ${F.on(f) ? F.sum(f, PROC.res) : "off"}</div></div>
+    <div class="acts"><button class="btn primary" id="fdok">OK</button> <span class="ev">Nothing is recomputed until you press <b>Apply filters</b>.</span></div></div>`);
+  $("#fdon").onchange = () => { editFilter(x => F.set(x, $("#fdon").checked)); filterDialog(key); };
+  $$("#modal-body [data-fd]").forEach(el => el.onchange = () => {
+    const k = el.dataset.fd, val = el.type === "number" ? +el.value : el.value;
+    editFilter(x => { x[k] = val; if (k === "noiseMode" && x.noise !== "none") x.noise = val; }); filterDialog(key); });
+  $("#fdok").onclick = () => $("#modal").classList.add("hidden");
+}
+
 function stepCard(step, title, summary, body) {
   const rc = recommend(step), on = st.procStep === step;
   return `<div class="pcard ${on ? "on" : ""}" data-step="${step}"><div class="pcard-h" data-step="${step}"><span class="ic ${rc.ok ? "ok" : "warn"}" title="${rc.ok ? "recommended settings" : "differs from the recommendation"}">${rc.ok ? "✔" : "▲"}</span><b>${title}</b><span class="ev">${summary}</span></div>
     ${on ? `<div class="pcard-b">${body}<div class="yellowbox small"><b>Recommended.</b> ${rc.text}</div></div>` : ""}</div>`;
 }
 function renderProcess() {
-  const v = $("#view-process"), p = st.proc, r = PROC.res, A = PROC.pin?.res;
+  const v = $("#view-process"), p = pdraft(), r = PROC.res, A = PROC.pin?.res;   // the cards show the draft, the results the applied settings
   if (!INPUT) { procInit(); }
   const gsel = Object.fromEntries((INPUT?.groups || []).filter(g => !g.spqc).map(g => [g.name, g.name]));
   const cards = [
-    stepCard("filter", "1. Filter", r ? `${r.keep.length.toLocaleString()} precursors kept` : "", `
-      <div class="fgrid"><label>Noise</label><span>${sel("filter.noise", { none: "None", fixed: "Fixed", dynamic: "Dynamic (inflection)" }, p.filter.noise)} ${p.filter.noise === "fixed" ? num("filter.noiseValue", p.filter.noiseValue, 100, 70) : ""}${r && r.noiseAuto ? ` <span class="ev">inflection ${fmt(r.noiseAuto, 1)}</span>` : ""}</span>
-      <label>Measured in ≥</label><span>${num("filter.minAll", p.filter.minAll)} samples</span>
-      <label>≥ % of one group</label><span>${num("filter.groupPct", p.filter.groupPct, 5)} %</span>
-      <label>Misaligned</label><span>${chk("filter.misaligned", p.filter.misaligned)} group &gt; ${num("filter.misCut", p.filter.misCut, 1, 44)}% missing, mean ≥ mean + ${num("filter.misSD", p.filter.misSD, .1, 44)} SD${r && r.misCut ? ` <span class="ev">(${r.misCut.toLocaleString()})</span>` : ""}</span>
-      <label>Group CV</label><span>${chk("filter.cv", p.filter.cv)} ${sel("filter.cvGroup", Object.fromEntries((INPUT?.groups || []).map(g => [g.name, g.name])), p.filter.cvGroup)} CV &lt; ${num("filter.cvMax", p.filter.cvMax, 5)} %</span>
-      <label>Precursor quality</label><span>${chk("filter.quality", p.filter.quality)} share of its protein CV &gt; ${num("filter.qualSD", p.filter.qualSD, 5)} % (app method)</span>
-      <label>SPQC ratio</label><span>${chk("filter.spqcRatio", p.filter.spqcRatio)} SPQC within ±${num("filter.spqcAcc", p.filter.spqcAcc, 5)} % of the samples</span>
-      <label>Contaminants</label><span>${chk("filter.dropContam", p.filter.dropContam)} remove the ${CONTAM.size} protein groups on the contaminant list <button class="btn" data-act="contam-list">See / edit the list</button></span></div>`),
-    stepCard("norm", "2. Normalize", esc(NORMS[p.norm.method]), `
+    stepCard("filter", "1. Filter", (r ? `${r.keep.length.toLocaleString()} precursors kept` : "") + notApplied("filter"), filterCard(r)),
+    stepCard("norm", "2. Normalize", esc(NORMS[p.norm.method]) + notApplied("norm"), `
       <div class="fgrid"><label>Method</label><span>${sel("norm.method", NORMS, p.norm.method)}</span>
       <label>Factors from</label><span>${sel("norm.subset", SUBSETS, p.norm.subset)}</span>
       ${p.norm.method === "sltmm" ? `<label>TMM factors</label><span>${sel("norm.tmmFrom", { measured: "measured values (pipeline)", imputed: "imputed table (app)" }, p.norm.tmmFrom)}</span>` : ""}</div>
-      <button class="btn" data-act="bench:norm">Compare all methods</button> <span class="ev">${PROC.benchBusy === "norm" ? "running…" : ""}</span>`),
-    stepCard("impute", "3. Impute", esc(IMPS[p.impute.method]), `
+      <button class="btn" data-act="bench:norm">Compare all methods</button> <span class="ev">${PROC.benchBusy === "norm" ? "running…" : ""}</span>${applyBar("norm")}`),
+    stepCard("impute", "3. Impute", esc(IMPS[p.impute.method]) + notApplied("impute"), `
       <div class="fgrid"><label>Method</label><span>${sel("impute.method", IMPS, p.impute.method)}</span>
       ${p.impute.method === "perseus" ? `<label>Down-shift / width</label><span>${num("impute.shift", p.impute.shift, .1, 50)} SD, ${num("impute.width", p.impute.width, .05, 50)} SD</span>` : ""}
       ${p.impute.method === "duke" ? `<label>Duke: group missing ≤</label><span>${num("impute.missCut", p.impute.missCut, 5)} % (rest: bottom-X)</span>` : ""}
       ${p.impute.method === "duke" || p.impute.method === "bottomx" ? `<label>Bottom-X</label><span>lowest ${num("impute.bottomX", p.impute.bottomX)} % of intensities</span>` : ""}
       ${p.impute.method === "qrilc" && !ENGINE ? `<label></label><span class="ev">Offline: draws by inversion of the fitted truncated normal; R's QRILC (the engine) uses a Gibbs sampler, so single values differ.</span>` : ""}
       ${p.impute.method === "limpa" ? `<label></label><span class="ev">Nothing is filled in. limpa fits a detection probability curve (how likely a precursor is seen at a given intensity) and uses it in the rollup and the test. Sets the rollup to DPC-Quant and the test to dpcDE.</span>` : ""}</div>
-      <button class="btn" data-act="bench:impute">Compare all methods</button> <span class="ev">${PROC.benchBusy === "impute" ? "running…" : ""}</span>`),
-    stepCard("rollup", "4. Roll up to proteins", esc(ROLLS[p.rollup.method]), `
+      <button class="btn" data-act="bench:impute">Compare all methods</button> <span class="ev">${PROC.benchBusy === "impute" ? "running…" : ""}</span>${applyBar("impute")}`),
+    stepCard("rollup", "4. Roll up to proteins", esc(ROLLS[p.rollup.method]) + notApplied("rollup"), `
       <div class="fgrid"><label>Method</label><span>${sel("rollup.method", ROLLS, p.rollup.method)}</span>
       ${p.rollup.method === "topn" ? `<label>N</label><span>${num("rollup.topn", p.rollup.topn)}</span>` : ""}
       ${p.rollup.method === "maxlfq" ? `<label>Scale</label><span>${chk("rollup.maxlfqScale", p.rollup.maxlfqScale)} to the summed intensity</span>` : ""}</div>
-      <button class="btn" data-act="bench:rollup">Compare all methods</button> <span class="ev">${PROC.benchBusy === "rollup" ? "running…" : ""}</span>`),
-    stepCard("stats", "5. Statistics (preview)", r?.stats ? `${r.stats.up} up · ${r.stats.down} down` : "", `
+      <button class="btn" data-act="bench:rollup">Compare all methods</button> <span class="ev">${PROC.benchBusy === "rollup" ? "running…" : ""}</span>${applyBar("rollup")}`),
+    stepCard("stats", "5. Statistics (preview)", (r?.stats ? `${r.stats.up} up · ${r.stats.down} down` : "") + notApplied("stats"), `
       <div class="fgrid"><label>Comparison</label><span>${sel("stats.num", gsel, p.stats.num)} v ${sel("stats.den", gsel, p.stats.den)}</span>
       <label>Test</label><span>${sel("stats.test", p.rollup.method === "limpa" ? TESTS : { moderated: TESTS.moderated, welch: TESTS.welch }, p.stats.test)}</span>
       <label>Fold change ≥</label><span>${num("stats.fc", p.stats.fc, .1)}</span><label>p ≤</label><span>${num("stats.p", p.stats.p, .01)} ${chk("stats.adj", p.stats.adj)} BH-adjusted</span>
-      <label>Missing factor ≥</label><span>${num("stats.mf", p.stats.mf, .1)}</span></div>`),
+      <label>Missing factor ≥</label><span>${num("stats.mf", p.stats.mf, .1)}</span></div>${applyBar("stats")}`),
   ].join("");
-  let strip = `<table class="approve strip"><tr><th>Effect on the final results</th>${A ? `<th>A (pinned)</th>` : ""}<th>Current${PROC.busy ? ` <span id="procbusy">computing…${p.rollup.method === "limpa" ? " (DPC-Quant takes about 15 s; then later steps are instant)" : ""}</span>` : ""}</th>${A ? "<th>Change A → current</th>" : ""}</tr>`;
+  let strip = `<table class="approve strip"><tr><th>Effect on the final results</th>${A ? `<th>A (pinned)</th>` : ""}<th>Current${PROC.busy ? ` <span id="procbusy">computing…${st.proc.rollup.method === "limpa" ? " (DPC-Quant takes about 15 s; then later steps are instant)" : ""}</span>` : ""}</th>${A ? "<th>Change A → current</th>" : ""}</tr>`;
   METRICS.forEach(([k, l, , better, tipx]) => strip += `<tr><td data-tip="${esc(tipx)}">${l}</td>${A ? metricCell(A, k) : ""}${metricCell(r, k)}${A ? deltaCell(A, r, k, better) : ""}</tr>`);
   strip += `</table>`;
-  const diffs = A && PROC.pin.params ? diffParams(PROC.pin.params, p) : [];
+  const diffs = A && PROC.pin.params ? diffParams(PROC.pin.params, st.proc) : [];
   v.innerHTML = `<div class="split-h grow">
     <div class="pane" style="width:440px"><div class="pane-title">Processing steps <span class="ev">click a step for its settings and plots</span>
-      <button class="btn" data-act="proc-reset" style="margin-left:auto">Recommended settings</button>${ENGINE ? `<button class="btn primary" data-act="save-results" title="Write these results, their settings and the design into the .html file, so anyone who opens it sees them without the engine">Save results into the file</button>` : ""}</div>
+      ${anyPending() ? `<button class="btn primary" data-act="p-apply" style="margin-left:auto" title="Recompute the chain with the changed settings">Apply changes</button>` : ""}<button class="btn" data-act="proc-reset" ${anyPending() ? "" : `style="margin-left:auto"`}>Recommended settings</button>${ENGINE ? `<button class="btn primary" data-act="save-results" title="Write these results, their settings and the design into the .html file, so anyone who opens it sees them without the engine">Save results into the file</button>` : ""}</div>
       <div class="pane-body pcards">${savedBanner()}${cards}</div></div>
     <div class="split-v grow">
       <div class="pane"><div class="pane-title">Downstream effect ${A ? `<span class="badge">A = pinned version</span>` : ""}
@@ -814,10 +925,14 @@ function renderProcess() {
         <div class="pane-body" style="padding:2px 8px;max-height:330px">${strip}${diffs.length ? `<div class="plotnote">A differs from the current settings in: <b>${diffs.map(esc).join("; ")}</b></div>` : ""}</div></div>
       <div class="pane grow"><div class="pane-title" id="procplots-title"></div><div class="tabbody"><div class="plots" id="procplots"></div></div></div>
     </div></div>`;
-  if (PROC.readOnly) $$("[data-p], [data-act^='bench:'], [data-act='proc-reset'], [data-act='pin']", v).forEach(el => el.disabled = true);
+  if (PROC.readOnly) $$("[data-p], [data-fon], [data-act^='f-'], [data-act^='p-'], [data-act^='bench:'], [data-act='proc-reset'], [data-act='pin']", v).forEach(el => el.disabled = true);
+  // a filter switched on opens its Settings window; nothing runs until Apply filters
+  $$("[data-fon]", v).forEach(el => el.onchange = () => {
+    const F = FILTERS.find(x => x.key === el.dataset.fon); editFilter(f => F.set(f, el.checked));
+    if (el.checked) filterDialog(F.key); });
   $$("[data-p]", v).forEach(el => el.onchange = () => {
     const [s, k] = el.dataset.p.split("."), val = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
-    st.proc[s][k] = val; if (k === "method") coupleLimpa(st.proc, s); persist(); procRun(); render();
+    editProc(d => { d[s][k] = val; if (k === "method") coupleLimpa(d, s); });   // a draft: nothing runs until Apply
   });
   $$(".pcard-h", v).forEach(el => el.onclick = () => { st.procStep = el.dataset.step; render(); });
   if (r) procPlots($("#procplots"), r, A); else $("#procplots").innerHTML = `<div class="empty">Computing the chain…</div>`;
@@ -950,6 +1065,17 @@ function savedBanner() {
     This file was opened without the engine, so the settings are shown read-only. <button class="btn" data-act="saved-explore">Try other settings in the browser</button></div>`;
   return `<div class="yellowbox small"><b>Saved in this file</b> on ${esc(s.time)}: ${what}.${sameAsSaved() ? " These are the current settings." : ` <button class="btn" data-act="saved-restore">${ENGINE ? "Restore the saved settings" : "Back to the saved results"}</button>`}</div>`;
 }
+async function saveMyDefaults() {
+  const f = fdraft();
+  if (!ENGINE) { UDEF = { ...(UDEF || {}), filter: f, saved: new Date().toLocaleString() }; localStorage.setItem("quantview:defaults", JSON.stringify(UDEF));
+    $("#statusbar").textContent = "Saved these filters as your defaults in this browser (with the QuantView engine they are saved for your computer account)."; render(); return; }
+  $("#statusbar").textContent = "Saving your defaults" + (PROC.busy ? " (after the calculation that is running)…" : "…");
+  try {
+    const r = await fetch("api/defaults", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ set: { filter: f } }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText);
+    UDEF = j.defaults; $("#statusbar").textContent = `Saved these filters as your defaults (${j.path}). New experiments start with them.`; render();
+  } catch (e) { $("#statusbar").textContent = "Could not save your defaults: " + e.message; }
+}
 async function saveResults() {
   if (!ENGINE) { $("#statusbar").textContent = "Saving results into the file needs the R engine: open it with python3 -m quantview serve."; return; }
   if (!PROC.res || PROC.busy || !INPUT) { $("#statusbar").textContent = "Wait until the chain has finished, then save."; return; }
@@ -964,20 +1090,26 @@ async function saveResults() {
   } catch (e) { $("#statusbar").textContent = "Could not save: " + e.message + (/not loaded/.test(e.message) ? " (the engine was restarted: change any setting, then save again)" : ""); }
 }
 function procAction(a) {
+  if (a.startsWith("fset:")) { filterDialog(a.slice(5)); return true; }
+  if (a === "p-apply") { applyProc(); return true; }
+  if (a === "p-discard") { st.pdraft = null; persist(); render(); return true; }
+  if (a === "f-alloff") { editFilter(f => Object.assign(f, filterOff(), { cvGroup: f.cvGroup })); return true; }
+  if (a === "f-usedef") { if (UDEF?.filter) editFilter(f => Object.assign(f, filterOff(), UDEF.filter)); return true; }
+  if (a === "f-savedef") { saveMyDefaults(); return true; }
   if (a === "save-results") { saveResults(); return true; }
   if (a === "new-experiment") {
     if (ENGINE && ENGINE.start) location.href = "new";
     else $("#statusbar").textContent = "New Experiment needs the QuantView engine: in a terminal, run  python3 -m quantview start";
     return true; }
   if (a === "saved-explore") { PROC.readOnly = false; dropROnly(); persist(); procRun(); render(); return true; }
-  if (a === "saved-restore") { st.proc = JSON.parse(JSON.stringify(SAVED.meta.params)); persist();
+  if (a === "saved-restore") { st.proc = JSON.parse(JSON.stringify(SAVED.meta.params)); st.pdraft = null; persist();
     if (!ENGINE && PROC.sig === SAVED.meta.state.sig) { PROC.readOnly = true; PROC.res = savedResult(); } else procRun(); render(); return true; }
   if (a === "pin") { if (!PROC.res) return; PROC.pin = { params: JSON.parse(JSON.stringify(st.proc)), res: PROC.res }; render(); return true; }
   if (a === "unpin") { PROC.pin = null; render(); return true; }
-  if (a === "restoreA") { if (!PROC.pin) return; st.proc = JSON.parse(JSON.stringify(PROC.pin.params)); persist(); procRun(); render(); return true; }
-  if (a === "proc-reset") { st.proc = defaultProc(); persist(); procRun(); render(); return true; }
+  if (a === "restoreA") { if (!PROC.pin) return; st.proc = JSON.parse(JSON.stringify(PROC.pin.params)); st.pdraft = null; persist(); procRun(); render(); return true; }
+  if (a === "proc-reset") { st.proc = defaultProc(); st.pdraft = null; persist(); procRun(); render(); return true; }
   if (a.startsWith("bench:")) { benchStart(a.slice(6)); return true; }
-  if (a.startsWith("use:")) { const [, step, mk] = a.split(":"); st.proc[step].method = mk; coupleLimpa(st.proc, step); persist(); procRun(); render(); return true; }
+  if (a.startsWith("use:")) { const [, step, mk] = a.split(":"); editProc(d => { d[step].method = mk; coupleLimpa(d, step); }); return true; }
 }
 
 function renderCompare() { soon("view-compare", "Compare (phase 3)", `<p>Comparisons from the design matrix in Organize, moderated t-test by default (t-test, permutation; Benjamini-Hochberg),

@@ -65,16 +65,19 @@ qv_filter <- function(p, Q, groups, contam, prot) {
     steps[[length(steps) + 1]] <<- list(name = name, removed = before - sum(keep), left = sum(keep)) }
   steps[[length(steps) + 1]] <- list(name = "Precursors in the report (after the q-value cutoff)", left = sum(cnt > 0))
   if (isTRUE(p$dropContam)) step("Contaminants removed", contam == 0)
-  step(sprintf("Measured in at least %s samples", p$minAll), cnt >= p$minAll)
-  frac_ok <- Reduce(`|`, lapply(groups, function(g) rowMeans(!is.na(X[, g$cols, drop = FALSE])) >= p$groupPct / 100))
-  step(sprintf("Measured in at least %s%% of one group", p$groupPct), frac_ok)
+  min_on <- !isFALSE(p$minOn); group_on <- !isFALSE(p$groupOn)   # switchable (2026-12-09); settings saved before have them on
+  if (min_on) step(sprintf("Measured in at least %s samples", p$minAll), cnt >= p$minAll)
+  if (group_on) {
+    frac_ok <- Reduce(`|`, lapply(groups, function(g) rowMeans(!is.na(X[, g$cols, drop = FALSE])) >= p$groupPct / 100))
+    step(sprintf("Measured in at least %s%% of one group", p$groupPct), frac_ok)
+  }
   mis_cut <- NULL
   if (isTRUE(p$misaligned)) {
     lv <- log2(X[!is.na(X)]); mis_cut <- trunc(2^(mean(lv) + p$misSD * sd(lv)))
     flagged <- Reduce(`|`, lapply(groups, function(g) { G <- X[, g$cols, drop = FALSE]; pct <- 100 * rowSums(is.na(G)) / length(g$cols)
       pct > p$misCut & pct < 100 & (row_means(G) >= mis_cut) %in% TRUE }))
     step(sprintf("Misaligned (a group > %s%% missing but intense)", p$misCut), !flagged)
-    step(sprintf("Measured in at least %s samples (again)", p$minAll), cnt >= p$minAll)
+    if (min_on) step(sprintf("Measured in at least %s samples (again)", p$minAll), cnt >= p$minAll)
   }
   if (isTRUE(p$cv)) { g <- Filter(function(g) g$name == p$cvGroup, groups)
     if (length(g)) { G <- X[, g[[1]]$cols, drop = FALSE]; k <- rowSums(!is.na(G))

@@ -11,6 +11,8 @@
 #   POST /api/run      {"id": input id, "params": settings} -> the result (binary); 409 when the input is not loaded
 #   POST /api/save     {"id", "params", "state"} -> writes that result, the settings and the design into the HTML file itself
 #                      (block qn-results, replacing an earlier save), so the file shows the R results without the engine
+#   GET/POST /api/defaults  this computer account's own default settings (the filters), in $QUANTVIEW_DEFAULTS or
+#                      ~/.config/quantview/defaults.json; new experiments start from them (both modes)
 #   POST /api/design   {design, cols, contam} -> the analyst's groups, names, labels (Organize) and contaminant list, written at once
 #                      into setup.json, the sample sheet (.xlsx) and the file itself (block qn-design), so a reload, another
 #                      browser or a rebuild keeps them (engine/start.R save_design)
@@ -53,9 +55,27 @@ save_into_html <- function(body) {
   file.info(html_path)$size
 }
 
+DEFAULTS_PATH <- Sys.getenv("QUANTVIEW_DEFAULTS", file.path(Sys.getenv("HOME"), ".config", "quantview", "defaults.json"))
+defaults_handle <- function(req, method) {
+  if (method == "GET") {
+    d <- if (file.exists(DEFAULTS_PATH)) tryCatch(fromJSON(DEFAULTS_PATH, simplifyVector = FALSE), error = function(e) NULL)
+    return(jresp(200L, list(defaults = d, path = DEFAULTS_PATH, user = Sys.getenv("USER"))))
+  }
+  q <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE)
+  d <- if (file.exists(DEFAULTS_PATH)) tryCatch(fromJSON(DEFAULTS_PATH, simplifyVector = FALSE), error = function(e) list()) else list()
+  if (!is.list(d)) d <- list()
+  for (k in names(q$set)) d[[k]] <- q$set[[k]]   # only the parts sent (e.g. filter) change
+  d$saved <- format(Sys.time(), "%Y-%m-%d %H:%M")
+  dir.create(dirname(DEFAULTS_PATH), showWarnings = FALSE, recursive = TRUE)
+  tmp <- paste0(DEFAULTS_PATH, ".part"); writeLines(toJSON(d, auto_unbox = TRUE, null = "null", pretty = TRUE, digits = NA), tmp); file.rename(tmp, DEFAULTS_PATH)
+  log_line("saved this account's defaults (", paste(names(q$set), collapse = ", "), ") in ", DEFAULTS_PATH)
+  jresp(200L, list(ok = TRUE, defaults = d, path = DEFAULTS_PATH))
+}
+
 handle <- function(req) {
   if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
   path <- req$PATH_INFO; method <- req$REQUEST_METHOD
+  if (path == "/api/defaults") return(defaults_handle(req, method))
   # New Experiment mode: its page and APIs until a file is opened; after that the page stays at /new
   if (!is.null(START_DIR) && (is.null(html_path) || path == "/new" || path %in% START_APIS)) return(start_handle(req, path, method))
   if (method == "GET" && path %in% c("/", "/index.html"))
