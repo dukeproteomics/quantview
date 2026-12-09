@@ -275,16 +275,19 @@ function protPanel(el, r, k) {
   const ctab = `<table class="grid" style="width:100%"><tr><th>Comparison</th><th>FC</th><th>p</th><th>BH p</th><th>MF</th><th>Call</th></tr>${applied.map((cp, kk) => { const c = r.comps[kk];
     return c ? `<tr ${kk === k ? `style="background:#e6f0fb"` : ""}><td>${esc(compName(cp))}</td><td class="num">${fmtFC(c.fc[i])}</td><td class="num">${fmtP(c.p[i])}</td><td class="num">${fmtP(c.padj[i])}</td><td class="num">${fmt(c.mf[i], 2)}${c.keepMF[i] ? "" : " (not tested)"}</td><td>${callTxt(c.call[i])}</td></tr>` : ""; }).join("")}</table>`;
   // value per sample (processed, log2); not measured = from imputation or the detection model
-  const ser = Array.from({ length: m }, (_, a) => { const v = r.prot.M[i * m + a], ms = r.meas[i * m + a];
+  const PB = st.pbZoom && st.pbZoom.n === m && st.pbZoom.b < m ? st.pbZoom : null, sa = PB ? Array.from({ length: PB.b - PB.a + 1 }, (_, t) => PB.a + t) : Array.from({ length: m }, (_, a) => a);
+  const ser = sa.map(a => { const v = r.prot.M[i * m + a], ms = r.meas[i * m + a];
     return { label: sLabel(cols[a]), color: ms ? sColor(cols[a]) : "#ccc", segs: [{ v: v === v ? v : 0, color: ms ? sColor(cols[a]) : "#d6d6d6" }],
       tip: `<b>${esc(sLabel(cols[a]))}</b> (${esc(sGroup(cols[a]).name)})<br>log2 ${fmt(v, 2)}${ms ? "" : "<br><i>no measured precursor: the value comes from imputation or the detection model</i>"}` }; });
-  const bars = QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60 });
+  const bars = `<div class="pbz" style="position:relative;cursor:crosshair" data-w="${W}" data-ml="60" data-mb="60" data-bw="${(W - 70) / sa.length}" data-off="${PB ? PB.a : 0}" data-n="${sa.length}">${QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60 })}</div>`;
   const pp = pepPlot(r, pi, k, W, big);
   el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>
       <button class="btn" id="starbtn" style="margin-left:auto" title="Starred proteins are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button>${big || st.pop ? "" : popBtn("prot")}</h4>
     <div style="padding:2px 10px 6px">${esc(q.desc)} · <i>${esc(q.org)}</i>${addedWhy(pi) ? ` · <b style="color:#8e44ad">${esc(addedWhy(pi))}</b>` : ""} · ${r.prot.np[i]} precursors used</div>
-    <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">Grey bars: no measured precursor in that sample.</div>${pp}</div>`;
+    <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">${PB ? `<b>Zoomed</b>: samples ${PB.a + 1}–${PB.b + 1} of ${m} (kept for other proteins) <button class="btn" data-pbunzoom style="padding:0 6px">Reset zoom</button> · ` : m > 2 ? "Drag across samples to zoom in; double-click to zoom out. " : ""}Grey bars: no measured precursor in that sample.</div>${pp}</div>`;
   bindPepPlot(el);
+  $$(".pbz", el).forEach(z => xRangeZoom(z, (a, b) => { st.pbZoom = { n: m, a, b }; render(); }, () => { if (st.pbZoom) { st.pbZoom = null; render(); } }));
+  $$("[data-pbunzoom]", el).forEach(b => b.onclick = () => { st.pbZoom = null; render(); });
   $("#starbtn").onclick = () => { const s = starred(); s.has(pi) ? s.delete(pi) : s.add(pi); st.stars = [...s]; st.cmpProt = pi; persist(); render(); };
 }
 
@@ -355,7 +358,7 @@ function pepPlot(r, pi, k, W, big) {
       b += `<rect x="${cx - w / 2}" y="${Math.min(y0, y1)}" width="${w}" height="${Math.max(.5, Math.abs(y0 - y1))}" fill="${gcol(gn)}" stroke="#333" stroke-width=".5" data-tip="${esc(tip)}"/>`;
       if (sd > 0) b += `<path d="M${cx},${Y(mu - sd)}V${Y(mu + sd)}M${cx - w / 4},${Y(mu + sd)}h${w / 2}M${cx - w / 4},${Y(mu - sd)}h${w / 2}" stroke="#222" fill="none"/>`; }));
     const leg = gs.map(gn => `<span style="margin-right:8px"><i class="swatch" style="background:${gcol(gn)}"></i>${esc(gn)}</span>`).join("");
-    body = `<div style="overflow-x:auto;max-width:${W}px"><div class="ppz" style="position:relative;width:${Wp}px;cursor:crosshair" data-key="${esc(zk)}" data-ml="${mg.l}" data-bw="${bw}" data-off="${off}" data-n="${shown.length}">${QC_.svg(Wp, H, b).replace("<svg ", `<svg style="width:${Wp}px;max-width:none" `)}</div></div>` +
+    body = `<div style="overflow-x:auto;max-width:${W}px"><div class="ppz" style="position:relative;width:${Wp}px;cursor:crosshair" data-w="${Wp}" data-key="${esc(zk)}" data-ml="${mg.l}" data-bw="${bw}" data-off="${off}" data-n="${shown.length}">${QC_.svg(Wp, H, b).replace("<svg ", `<svg style="width:${Wp}px;max-width:none" `)}</div></div>` +
       `<div class="plotnote">${PZ ? `<b>Zoomed</b>: peptides ${PZ.a + 1}–${PZ.b + 1} of ${peps.length} <button class="btn" data-ppunzoom style="padding:0 6px">Reset zoom</button> · ` : peps.length > 1 ? "Drag across peptides to zoom in; double-click to zoom out. " : ""}${leg}${peps.length} peptide${peps.length === 1 ? "" : "s"}${!PZ && peps.length > MAX ? `, the first ${MAX} shown` : ""}${Wp > W ? " (scroll sideways)" : ""}; ${o.order === "pos" && hasPos ? "x: position in the protein (start-stop)" : hasPos ? "sorted by intensity" : "no positions in this report: sorted by intensity"}${z ? ". z-score: each peptide centred on its mean over the shown samples, in SDs (as the DPDP app)" : ""}. Hover a bar for the sequence.</div>`;
   } else {
     const fl = vals.flat().filter(v => v === v); let lo = Math.min(...fl), hi = Math.max(...fl); const pd = (hi - lo) * .05 || .5; lo -= pd; hi += pd;
@@ -372,22 +375,24 @@ function pepPlot(r, pi, k, W, big) {
 function bindPepPlot(el) {
   $$("[data-pp]", el).forEach(c => c.onchange = () => { const o = PPO(); o[c.dataset.pp] = c.type === "checkbox" ? c.checked : c.value; st.pp = o; persist(); render(); });
   $$("[data-ppunzoom]", el).forEach(b => b.onclick = () => { st.ppZoom = null; render(); });
-  // drag across the peptides to show only those; double-click goes back
-  $$(".ppz", el).forEach(z => {
-    const ml = +z.dataset.ml, bw = +z.dataset.bw, off = +z.dataset.off, n = +z.dataset.n, at = e => e.clientX - z.getBoundingClientRect().left;
-    let x0 = null, rect = null;
-    const move = e => { if (x0 == null) return; const x = at(e);
-      if (!rect && Math.abs(x - x0) > 6) { rect = document.createElement("div"); rect.className = "zrect"; z.appendChild(rect); }
-      if (rect) Object.assign(rect.style, { left: Math.min(x, x0) + "px", width: Math.abs(x - x0) + "px", top: "10px", bottom: "66px" }); };
-    const up = e => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
-      if (x0 == null) return; const x = at(e), a = x0; x0 = null; if (!rect) return; rect.remove(); rect = null;
-      if (Math.abs(x - a) <= 6) return;
-      const i0 = Math.max(0, Math.floor((Math.min(x, a) - ml) / bw)), i1 = Math.min(n - 1, Math.floor((Math.max(x, a) - ml) / bw));
-      if (i1 < i0) return;
-      st.ppZoom = { key: z.dataset.key, a: off + i0, b: off + i1 }; render(); };
-    z.onmousedown = e => { if (e.button) return; e.preventDefault(); x0 = at(e); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); };
-    z.ondblclick = () => { if (st.ppZoom) { st.ppZoom = null; render(); } };
-  });
+  $$(".ppz", el).forEach(z => xRangeZoom(z, (a, b) => { st.ppZoom = { key: z.dataset.key, a, b }; render(); }, () => { if (st.ppZoom) { st.ppZoom = null; render(); } }));
+}
+/* zoom on a category axis: drag across categories (bars, peptides) to keep a range; z carries the layout in data-*:
+   w (drawn width; the SVG may be scaled to its box), ml / mb (margins), bw (category width), off (index of the first shown), n */
+function xRangeZoom(z, onRange, onReset) {
+  const ml = +z.dataset.ml, bw = +z.dataset.bw, off = +z.dataset.off, n = +z.dataset.n, mb = +(z.dataset.mb || 66);
+  const sc = () => z.getBoundingClientRect().width / (+z.dataset.w || z.getBoundingClientRect().width), at = e => (e.clientX - z.getBoundingClientRect().left) / sc();
+  let x0 = null, rect = null;
+  const move = e => { if (x0 == null) return; const x = at(e);
+    if (!rect && Math.abs(x - x0) > 6) { rect = document.createElement("div"); rect.className = "zrect"; z.appendChild(rect); }
+    if (rect) Object.assign(rect.style, { left: Math.min(x, x0) * sc() + "px", width: Math.abs(x - x0) * sc() + "px", top: 10 * sc() + "px", bottom: mb * sc() + "px" }); };
+  const up = e => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+    if (x0 == null) return; const x = at(e), a = x0; x0 = null; if (!rect) return; rect.remove(); rect = null;
+    if (Math.abs(x - a) <= 6) return;
+    const i0 = Math.max(0, Math.floor((Math.min(x, a) - ml) / bw)), i1 = Math.min(n - 1, Math.floor((Math.max(x, a) - ml) / bw));
+    if (i1 >= i0 && !(i0 === 0 && i1 === n - 1)) onRange(off + i0, off + i1); };
+  z.onmousedown = e => { if (e.button) return; e.preventDefault(); x0 = at(e); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); };
+  z.ondblclick = onReset;
 }
 
 /* ---------- the proteins table: search, filter, sort, stars ---------- */
