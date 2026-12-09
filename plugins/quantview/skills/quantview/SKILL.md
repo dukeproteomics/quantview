@@ -7,7 +7,12 @@ description: Build and open a QuantView file (the Scaffold-style quantitative DI
 
 ```bash
 cd <plugin>/   # the folder holding quantview/ and viewer/
+python3 -m quantview start  [--dir <folder>]                       # the end user's way in: New Experiment page in the browser
+                                                                  #   (1 report, 2 PAMLIMS sample list, 3 groups, 4 build)
 python3 -m quantview detect --report <Report.tsv>                 # format + data level from the columns
+python3 -m quantview lims   --report <Report.tsv> [--order <n>]    # step 1: project number from the report -> PAMLIMS order
+                                                                  #   -> order_<n>_sample_details.xlsx next to the report
+python3 -m quantview lims-login                                   # once per account: the analyst runs it in their own terminal
 python3 -m quantview new    --report <Report.tsv> --samples <SampleList.xlsx> --dir <experiments/<name>>
 python3 -m quantview build  --dir <experiments/<name>>            # -> <name>.quantview.html (offline, all data inside)
 python3 -m quantview serve  --dir <experiments/<name>>            # R engine: opens http://127.0.0.1:8790/ (processing in R)
@@ -15,6 +20,19 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
 # build keeps saved results (--drop-results removes them).
 ```
 
+- Step 1, `lims`: reads the project number from the run names (`..._OA10034_11504_092226`) and the file name, searches PAMLIMS,
+  keeps the orders whose project number matches (order number ≠ project number: 11504 = order 11528), and writes the sample
+  list in the LIMS export layout (same cells as the "download sample list" file). Read only; the LIMS Excel buttons are not
+  called. An export already in the folder is not overwritten. Several orders: ask the analyst, rerun with `--order`. No login
+  file: ask the analyst to type `! python3 -m quantview lims-login` (never ask for the password in the chat).
+- Step 3 (New Experiment page): the DPDP Step 0 draft (`engine/samplesheet.R`, copied): one row per run, groups from the LIMS
+  Name/Notes (`<group>_<n>` or repeats, cleaned to letters/digits/_), SPQC injections last, Replicate/Label in ID order, lab casein
+  layout (1, 2, 1, 2 in ID order, SPQC 1.5). The analyst renames groups, sets a group for a LIMS # range, orders the groups; Load's
+  checks run as they type, Save is blocked until they pass. Saves `<project>_SampleList_<mmddyy>.xlsx` next to the report.
+  11504: the draft gives 9_14_51 / 9_14_55; renamed 51C / 55Ex it is identical to the hand-made sheet.
+- Step 4 (New Experiment page): `make` (= new + build) writes `<name>.quantview.html` + setup.json (default: a QuantView folder
+  next to the report; asks before replacing, and a rebuild drops results saved in the old file). Open in QuantView: the engine then
+  serves that file at / (the New Experiment page stays at /new; File > New Experiment goes back).
 - `new` matches every sheet row to its report column (Raw_Order) and checks the ID is in the run name; it prints problems.
   Fix the sheet (or make one with the DPDP Step 0 sample sheet) before building.
 - Open the html in Chrome / Edge / Firefox (`xdg-open`). Views: Load (checks + Approve settings), Organize (drag samples

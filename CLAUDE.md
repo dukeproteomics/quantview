@@ -1,7 +1,9 @@
 # QuantView (Scaffold-style quantitative DIA proteomics app)
 
 A NEW program, not a rewrite of the DPDP pipeline in /home/user/Claude_Shiny (that pipeline stays as it is; code from it may be
-copied here, never edited from here). Read `PLAN.md` (phases, status) and `docs/DESIGN.md` (what the user wants and why) first.
+copied here, never edited from here). Before building something DPDP already does (PAMLIMS lookup, sample sheet, filters,
+normalization, ...), check the DPDP skills (`dpdp:*`) and `/home/user/Claude_Shiny/pipeline/` first and reuse that code.
+Read `PLAN.md` (phases, status) and `docs/DESIGN.md` (what the user wants and why) first.
 Framework: the Scaffold Q+S / DIA / DDA and Perseus manuals (findings in `docs/manual_findings.md`; PDFs in
 /home/user/Claude_Shiny, not in git) and the look and feel of QualView (/home/user/Claude_Scaffold), which the user loves.
 

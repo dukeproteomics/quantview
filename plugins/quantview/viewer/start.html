@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuantView - New Experiment</title>
+<style>/*CSS*/</style>
+<style>
+.wiz .navbtn svg { width: 40px; height: 34px; }
+.wiz .navbtn.done span::after { content: " ✔"; color: #2e8b2e; }
+.wiz .navbtn.locked { opacity: .45; pointer-events: none; }
+.fpath { display: flex; gap: 6px; align-items: center; margin: 0 0 8px; }
+.fpath input { flex: 1; font: inherit; padding: 3px 6px; border: 1px solid #aaa; }
+.flist { border: 1px solid #ccc; max-height: 420px; overflow: auto; background: #fff; }
+.flist table.grid { width: 100%; }
+.flist tr { cursor: default; }
+.flist tr.dir td:first-child::before { content: "📁 "; }
+.flist tr.report td:first-child::before { content: "📄 "; }
+.flist tr.lims td:first-child::before { content: "📗 "; }
+.flist tr.other td { color: #999; }
+.flist tr.report td:first-child, .flist tr.dir td:first-child { color: #1a56a8; }
+.busy { padding: 14px; color: #555; } .busy::before { content: "⏳ "; }
+.errbox { border: 1px solid #d9534f; background: #fdf0ef; padding: 8px 12px; margin: 8px 0; white-space: pre-wrap; }
+.okbox { border: 1px solid #5cb85c; background: #eef8ee; padding: 8px 12px; margin: 8px 0; }
+code { background: #f3f3f3; padding: 1px 4px; }
+.setup .acts { margin: 14px 0 4px; display: flex; gap: 8px; align-items: center; }
+</style>
+</head>
+<body>
+<div id="app" class="wiz">
+  <div id="titlebar"><span class="logo">QN</span> <span id="wintitle">QuantView - New Experiment</span></div>
+  <div id="menubar">
+    <div class="menu">File<div class="dropdown"><div data-act="restart">New Experiment</div></div></div>
+    <div class="menu">Help<div class="dropdown"><div data-act="help">New Experiment Help</div></div></div>
+  </div>
+  <div id="toolbar"><span id="tbtext" style="padding-left:6px;color:#444"></span><span style="margin-left:auto"></span>
+    <button class="tb help" data-act="help" title="Help">?</button></div>
+  <div id="main">
+    <div id="nav"></div>
+    <div id="views"><div class="view active" id="view-step"></div></div>
+  </div>
+  <div id="statusbar"></div>
+</div>
+<div id="modal" class="hidden"><div class="modal-box"><div class="modal-head"><span id="modal-title"></span><button id="modal-close">&times;</button></div><div id="modal-body"></div></div></div>
+<script>/*JS*/</script>
+</body>
+</html>

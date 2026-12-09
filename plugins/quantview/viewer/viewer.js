@@ -225,7 +225,8 @@ function renderLoad() {
     <h2>${esc(meta.name)} ${meta.project ? `<span class="badge">project ${esc(meta.project)}</span>` : ""}</h2>
     ${row(true, "Search report", `<b>${esc(meta.report)}</b>`, `${esc(meta.format)} · ${meta.n_columns} columns · ${N.toLocaleString()} rows · built ${esc(meta.built)}`)}
     ${row(true, "Data type (auto-detected)", `<b>${esc(lvl)}</b>`, meta.evidence.map(esc).join(" · "))}
-    ${row(probs.length ? false : true, "Sample sheet", `<b>${esc(meta.sample_sheet)}</b>: ${m} samples matched to ${m} report columns`, probs.length ? probs.map(esc).join("<br>") : "every sample ID is in its run name")}
+    ${meta.sample_sheet ? row(probs.length ? false : true, "Sample sheet", `<b>${esc(meta.sample_sheet)}</b>: ${m} samples matched to ${m} report columns`, probs.length ? probs.map(esc).join("<br>") : "every sample ID is in its run name")
+      : row(null, "Sample sheet", `none: ${m} samples made from the ${m} report columns (S1–S${m}, IDs from the run names)`, "set groups, labels and SPQC in Organize")}
     ${row(groups.length >= 2 ? true : null, "Groups", groups.map(g => `<span class="badge">${esc(g)} ×${S.filter(s => s.group === g).length}</span>`).join(" ") + (spqc ? ` + <span class="badge">SPQC ×${spqc}</span>` : ""), groups.length >= 2 ? `${groups.length} groups to compare; smallest has ${minRep} replicates` : "fewer than two groups: comparisons need two")}
     ${row(flags.spike || flags.constant ? true : null, "Spike-ins", `casein (by level): ${flags.spike} protein groups · ADH (constant): ${flags.constant}`, "design levels from the sheet's QC Spike Level: " + [...new Set(S.map(s => s.spike))].join(", "))}
     ${row(true, "Contaminants", `${flags.contaminant} protein groups flagged (trypsin, human keratin)`, `sample organism: ${esc(meta.sample_org)}; flagged, not removed`)}
@@ -877,6 +878,10 @@ async function saveResults() {
 }
 function procAction(a) {
   if (a === "save-results") { saveResults(); return true; }
+  if (a === "new-experiment") {
+    if (ENGINE && ENGINE.start) location.href = "new";
+    else $("#statusbar").textContent = "New Experiment needs the QuantView engine: in a terminal, run  python3 -m quantview start";
+    return true; }
   if (a === "saved-explore") { PROC.readOnly = false; dropROnly(); persist(); procRun(); render(); return true; }
   if (a === "saved-restore") { st.proc = JSON.parse(JSON.stringify(SAVED.meta.params)); persist();
     if (!ENGINE && PROC.sig === SAVED.meta.state.sig) { PROC.readOnly = true; PROC.res = savedResult(); } else procRun(); render(); return true; }

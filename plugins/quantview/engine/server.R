@@ -1,5 +1,8 @@
 # QuantView R engine: serves one QuantView file and runs its processing chain.
 #   Rscript engine/server.R --html=<experiment>.quantview.html [--port=8790]
+#   Rscript engine/server.R --start=<folder> [--port=8790]     New Experiment page (python3 -m quantview start): pick the report,
+#                                                              get the PAMLIMS sample list, groups, build; then it serves the
+#                                                              file it built at / (the page stays at /new) (engine/start.R)
 # then open http://127.0.0.1:<port>/ . Listens on 127.0.0.1 only; requests whose Host is not this address are refused (so another
 # web page can't read the data through the browser), and no CORS headers are sent.
 #   GET  /             the QuantView page
@@ -11,11 +14,12 @@
 
 args <- commandArgs(trailingOnly = TRUE)
 opt <- list(port = "8790"); for (a in args) if (grepl("^--[^=]+=", a)) opt[[sub("^--([^=]+)=.*", "\\1", a)]] <- sub("^--[^=]+=", "", a)
-if (is.null(opt$html)) stop("usage: Rscript server.R --html=<file.quantview.html> [--port=8790]")
+if (is.null(opt$html) && is.null(opt$start)) stop("usage: Rscript server.R --html=<file.quantview.html> | --start=<folder> [--port=8790]")
 here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])))
-source(file.path(here, "chain.R")); source(file.path(here, "wire.R"))
+source(file.path(here, "chain.R")); source(file.path(here, "wire.R")); source(file.path(here, "start.R"))
 suppressPackageStartupMessages({ library(httpuv); library(jsonlite) })
-html_path <- normalizePath(opt$html, mustWork = TRUE); port <- as.integer(opt$port)
+html_path <- if (is.null(opt$html)) NULL else normalizePath(opt$html, mustWork = TRUE); port <- as.integer(opt$port)
+START_DIR <- if (is.null(opt$start)) NULL else normalizePath(opt$start, mustWork = TRUE)
 
 ENGINE <- list(engine = "R", r = paste(R.version$major, R.version$minor, sep = "."),
                packages = as.list(vapply(c("limma", "edgeR", "limpa", "vsn", "iq", "imputeLCMD"), function(p) as.character(utils::packageVersion(p)), "")),
@@ -49,9 +53,11 @@ save_into_html <- function(body) {
 handle <- function(req) {
   if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
   path <- req$PATH_INFO; method <- req$REQUEST_METHOD
+  # New Experiment mode: its page and APIs until a file is opened; after that the page stays at /new
+  if (!is.null(START_DIR) && (is.null(html_path) || path == "/new" || path %in% START_APIS)) return(start_handle(req, path, method))
   if (method == "GET" && path %in% c("/", "/index.html"))
     return(resp(200L, readBin(html_path, "raw", file.info(html_path)$size), "text/html; charset=utf-8"))
-  if (method == "GET" && path == "/api/ping") return(jresp(200L, c(ENGINE, list(file = basename(html_path), loaded = STATE$input$id))))
+  if (method == "GET" && path == "/api/ping") return(jresp(200L, c(ENGINE, list(file = basename(html_path), loaded = STATE$input$id, start = START_DIR))))
   if (method == "POST" && path == "/api/init") {
     msg <- wire_unpack(read_body(req)); id <- msg$header$id
     if (!identical(id, STATE$input$id)) { STATE$input <- wire_input(msg); qv_clear_cache()
@@ -85,5 +91,5 @@ handle <- function(req) {
 }
 
 srv <- startServer("127.0.0.1", port, list(call = function(req) tryCatch(handle(req), error = function(e) jresp(500L, list(error = conditionMessage(e))))))
-log_line("QuantView R engine: http://127.0.0.1:", port, "/  (", basename(html_path), ")")
+log_line("QuantView R engine: http://127.0.0.1:", port, "/  (", if (is.null(html_path)) "New Experiment" else basename(html_path), ")")
 while (TRUE) service(100)

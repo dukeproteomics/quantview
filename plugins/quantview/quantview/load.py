@@ -105,6 +105,18 @@ def read_sample_sheet(path):
     return rows
 
 
+def sheet_from_runs(runs):
+    """No sample sheet: one row per report column, ID from the run name (ID152022_01_SPD30_... -> ID152022_01),
+    label S1..Sn, all in one group for the analyst to sort in Organize."""
+    rows = []
+    for k, run in enumerate(runs):
+        m = re.match(r"([A-Za-z]*\d+)_(\d+)", run)
+        sid = f"{m.group(1)}_{int(m.group(2))}" if m else run
+        rows.append({"raw_order": k + 1, "id": sid, "label": f"S{k + 1}", "group": "Unassigned", "replicate": "",
+                     "spike": None, "set": ""})
+    return rows
+
+
 def id_matches(sid, run):
     """Same rule as the DPDP Load check: the ID's part before '_' is in the run name; '<id>_<n>' matches '<id>_0*<n>'."""
     parts = sid.split("_")

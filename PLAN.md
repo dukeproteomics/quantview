@@ -67,3 +67,13 @@ See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings
   browser" runs the JS fallback; "Back to the saved results"). With the engine: "Restore the saved settings".
 - `build` keeps a saved block when it rewrites the file (`--drop-results` removes it).
 - Checked headless on 11488: saved limpa metrics identical offline (fresh profile), explore and back, re-save, rebuild.
+
+## New Experiment page (2026-12-09): the end user's way in (user: "the plugin will run from the html view")
+- `python3 -m quantview start [--dir <folder>]` -> the engine in start mode (engine/start.R) serves a 4-step page (viewer/start.html,
+  start.js): 1 search report (file chooser; format, level, runs, project number), 2 PAMLIMS sample list (engine/pamlims.R copied from
+  DPDP: login, search, order page; writes order_<n>_sample_details.xlsx next to the report in the export's layout, cell-identical to
+  the real 11504 export; never overwrites without asking), 3 samples and groups (engine/samplesheet.R copied from DPDP Step 0: draft,
+  Load's checks, writer; rows stay put while groups are assigned, Sort rows puts groups in blocks, SPQC last), 4 build and open
+  (`make`; then the engine serves the file at /, the page stays at /new).
+- 11504 from only the TSV: project 11504 -> order 11528 -> groups 9_14_51 / 9_14_55 + SPQC x3; renamed 51C / 55Ex = the hand-made sheet.
+  Built 14.8 MB in 4 s; default chain in R (limpa) 30 s first run (DPC-Quant 28 s).
