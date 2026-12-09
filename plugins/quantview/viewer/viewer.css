@@ -182,3 +182,13 @@ table.strip { min-width: 0; width: 100%; margin: 2px 0; } table.strip td { white
 .gpick { border: 1px solid #ccc; border-left-width: 4px; border-radius: 3px; padding: 0 4px; font-size: 12px; white-space: nowrap; background: #fff; }
 table.cmpsum tr.csel td { background: #e6f0fb; }
 table.cmpsum td, table.cmpsum th { padding: 2px 4px; }
+
+/* pop-out window and box zoom (Compare, Publish) */
+#popov { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 90; }
+#popov .popwin { position: absolute; inset: 2.5vh 2.5vw; background: #fff; display: flex; flex-direction: column; border: 1px solid #555; box-shadow: 0 6px 30px rgba(0,0,0,.4); }
+#popov .pophead { background: var(--title); color: #fff; padding: 5px 10px; display: flex; align-items: center; gap: 10px; font-weight: 600; }
+#popov .pophead [data-unpop] { margin-left: auto; }
+#popov .poptabs { display: flex; gap: 4px; font-weight: normal; }
+#popbody { flex: 1; overflow: auto; padding: 10px; display: flex; gap: 10px; align-items: flex-start; }
+.popbtn { margin-left: 6px; padding: 0 6px; font-size: 13px; line-height: 16px; }
+.zrect { position: absolute; border: 1px dashed #222; background: rgba(37,125,224,.12); pointer-events: none; }

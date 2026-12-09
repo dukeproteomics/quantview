@@ -49,6 +49,11 @@ def assemble(rep, setup):
     # peptides (stripped sequences) and precursors
     seqs = a["PEP.StrippedSequence"].to_numpy()
     useq, sidx = np.unique(seqs, return_inverse=True)
+    # start of each peptide in its protein (PEP.PeptidePosition, first number; 0 = unknown), for the peptide plot
+    upos = [0] * len(useq)
+    for k, pp in zip(sidx, a["PEP.PeptidePosition"]):
+        if not upos[k]:
+            mm = re.match(r"\s*(\d+)", str(pp)); upos[k] = int(mm.group(1)) if mm else 0
     mods, z = [], []
     for ms, pid in zip(a["EG.ModifiedSequence"], a["EG.PrecursorId"]):
         ms = str(ms).strip("_")
@@ -72,7 +77,7 @@ def assemble(rep, setup):
         "samples": [{k: s.get(k) for k in ("label", "group", "id", "run", "replicate", "spike", "spqc", "id_ok", "col")}
                     for s in samples],
         "proteins": proteins,
-        "prec": {"n": n, "p": pidx.astype(int).tolist(), "s": sidx.astype(int).tolist(), "seqs": useq.tolist(),
+        "prec": {"n": n, "p": pidx.astype(int).tolist(), "s": sidx.astype(int).tolist(), "seqs": useq.tolist(), "pos": upos,
                  "mod": mods, "z": z, "u": spec},
     }
     return data, Q.ravel(), rt16.ravel(), u8
@@ -102,7 +107,7 @@ def write_html(data, f32, u16, u8, out_path, keep_results=True):
     html = open(os.path.join(VIEWER, "viewer.html"), encoding="utf-8").read()
     css = open(os.path.join(VIEWER, "viewer.css"), encoding="utf-8").read()
     rd = lambda f: open(os.path.join(VIEWER, f), encoding="utf-8").read()
-    viewer = rd("viewer.js").replace("/*COMPARE*/", rd("compare.js"))   # Compare shares the viewer's scope
+    viewer = rd("viewer.js").replace("/*COMPARE*/", rd("compare.js")).replace("/*PUBLISH*/", rd("publish.js"))   # Compare shares the viewer's scope
     js = "\n".join([*(rd(f) for f in ("charts.js", "stats.js", "process.js", "engine.js")), viewer])
     worker = "\n".join(rd(f) for f in ("stats.js", "process.js", "worker.js"))   # the processing chain, run off the UI thread
     blob = json.dumps(data, separators=(",", ":")).encode()

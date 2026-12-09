@@ -71,7 +71,22 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   volcano (hover, click; diamonds = added material, rings = one side only, stars), scatter (X / Y = a group mean, one sample or a
   comparison's log2 FC; coloured by the selected comparison's calls; x = y line, Pearson r), proteins table (filter, search, sort, star),
   heatmap (z-scores, average-linkage rows and samples, <= 400 proteins), Venn (2-3 comparisons, click a count for its proteins);
-  the protein view (every comparison, value per sample, grey = no measured precursor, its precursors) sits next to them.
+  the protein view (every comparison, value per sample, grey = no measured precursor) sits next to them, with the peptide plot of
+  the DPDP app / pipeline 10e: each peptide's mean +- SD per group as log2 intensity or z-score (per peptide over the shown
+  samples, as the app's peptide_zscore), in protein position order (PEP.PeptidePosition, packed as prec.pos) or by intensity, for
+  the comparison's samples (+ SPQC) or all; or its precursors per sample. A peptide = sum of its normalized measured precursors.
+- Pop-out (compare.js): ⤢ on the volcano, scatter, heatmap, Venn (st.pop = "cmp": the tab with its protein view, tabs in the window
+  header) and the protein view (st.pop = "prot") opens a big window in the page, redrawn at that size; ⤡ Back, Esc or a click on
+  the backdrop puts it back. While popped out the plot is drawn only in the window (unique element ids); render() closes the
+  window when no view filled it. Box zoom on the volcano and the scatter: drag a rectangle; double-click or Reset zoom goes back
+  (st.zoom, keyed by plot, axes and comparison; not saved).
+- Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
+  sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),
+  Methods (text written from the applied settings and the result; copy / .txt), Settings (tree of every step with its Accept
+  status; session file download / open), Export (R engine: POST /api/export writes <name>_QuantView_<time>.xlsx next to the
+  .html with openxlsx, sheets as the DPDP app's Final stats workbook: Sample Info, Raw Precursor Data, Raw Peptide Data,
+  Normalized Data + group CVs, one per comparison with _FC _log2FC _pval _adjpval _MF _CV_N _CV_D _Stats, Parameters, Methods;
+  offline: one .tsv per sheet). 11504: 43 MB, 16 s. Exports are logged to the run log.
 - Toolbar: one short line of counts at the right (tooltip has the rest); no info box in the nav corner (user, 2026-12-09).
 - Monitoring: every applied run is appended to `<file>.log.jsonl` next to the .html (what changed, settings, results, checks);
   the checks also show under the effect strip. Claude reads this log while the analyst works and points out problems.
@@ -79,5 +94,5 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   explanation and options, opened when a filter is switched on). Changes are a draft: nothing recomputes until **Apply filters**
   (Discard drops the draft). "Save these as my defaults" stores the analyst's own set (engine: `~/.config/quantview/defaults.json`
   via `/api/defaults`, override with `$QUANTVIEW_DEFAULTS`; offline: browser storage); new experiments start from it.
-- Show the analyst every QC tab and the Process plots, say what you see; the analyst decides. Compare / Publish come next.
+- Show the analyst every QC tab and the Process plots, say what you see; the analyst decides. Before Export, check the run log and that every step is accepted; say what is not.
 - Reads Spectronaut pivot (wide) reports in phase 1; DIA-NN and long reports come later.

@@ -15,6 +15,8 @@
 #                      ~/.config/quantview/defaults.json; new experiments start from them (both modes)
 #   GET/POST /api/state  the analyst's settings for this file (process steps, drafts, accepted steps, stars, view options) in
 #                      <file>.state.json next to the .html, so a reload, another browser or a rebuild of the file keeps them
+#   POST /api/export   {name, sheets: [{name, cols: [{h, t: s|f|i|p, v: [...]}]}]} -> <name>_QuantView_<time>.xlsx next to the .html
+#                      (openxlsx; laid out like the DPDP app's Final stats workbook); GET /api/export?f=<file> downloads it
 #   POST /api/design   {design, cols, contam} -> the analyst's groups, names, labels (Organize) and contaminant list, written at once
 #                      into setup.json, the sample sheet (.xlsx) and the file itself (block qn-design), so a reload, another
 #                      browser or a rebuild keeps them (engine/start.R save_design)
@@ -75,6 +77,28 @@ defaults_handle <- function(req, method) {
 }
 
 run_log <- function() sub("\\.html$", ".log.jsonl", html_path)   # next to the experiment file
+`%||%` <- function(a, b) if (is.null(a) || !length(a) || identical(a, "")) b else a
+write_export <- function(q) {   # the Publish workbook (DPDP stats_Final_Excel_bg styles: bold centred header, 0.00 stats, scientific p)
+  suppressPackageStartupMessages(library(openxlsx))
+  wb <- createWorkbook()
+  hs <- createStyle(halign = "center", textDecoration = "bold", wrapText = TRUE)
+  sty <- list(f = createStyle(numFmt = "0.00"), p = createStyle(numFmt = "0.00E+00"), i = createStyle(numFmt = "0"))
+  used <- character(0)
+  for (sh in q$sheets) {
+    nm <- substr(gsub("[][*?:/\\\\]", "_", sh$name), 1, 31); while (tolower(nm) %in% tolower(used)) nm <- paste0(substr(nm, 1, 28), "_", length(used)); used <- c(used, nm)
+    cols <- lapply(sh$cols, function(c) { v <- c$v; if (is.list(v)) v <- vapply(v, function(x) if (is.null(x) || !length(x)) NA_character_ else as.character(x[[1]]), "")
+      if (c$t == "s") as.character(v) else as.numeric(v) })
+    n <- max(0L, lengths(cols)); cols <- lapply(cols, function(v) if (length(v) < n) c(v, rep(NA, n - length(v))) else v)
+    df <- as.data.frame(cols, stringsAsFactors = FALSE, optional = TRUE); names(df) <- vapply(sh$cols, function(c) c$h, "")
+    addWorksheet(wb, nm); writeData(wb, nm, df, headerStyle = hs, keepNA = FALSE)
+    if (n) for (j in seq_along(sh$cols)) { s <- sty[[sh$cols[[j]]$t]]; if (!is.null(s)) addStyle(wb, nm, s, rows = 2:(n + 1), cols = j, gridExpand = TRUE) }
+    freezePane(wb, nm, firstRow = TRUE); setColWidths(wb, nm, cols = seq_along(sh$cols), widths = 14)
+  }
+  base <- gsub("[^A-Za-z0-9._-]+", "_", q$name %||% "QuantView")
+  f <- sprintf("%s_QuantView_%s.xlsx", base, format(Sys.time(), "%Y%m%d_%H%M%S")); fp <- file.path(dirname(html_path), f)
+  saveWorkbook(wb, fp, overwrite = TRUE)
+  list(ok = TRUE, file = f, path = fp, size = file.info(fp)$size)
+}
 state_path <- function() sub("\\.html$", ".state.json", html_path)   # the viewer settings (/api/state)
 
 handle <- function(req) {
@@ -108,6 +132,21 @@ handle <- function(req) {
     r <- tryCatch(save_design(q), error = function(e) list(error = conditionMessage(e)))
     if (is.null(r$error)) log_line("design saved: ", paste(r$wrote, collapse = ", ")) else log_line("design save failed: ", r$error)
     return(jresp(if (is.null(r$error)) 200L else 500L, r))
+  }
+  if (path == "/api/export") {   # Publish: the Excel workbook
+    if (method == "GET") {
+      f <- basename(utils::URLdecode(sub("^[?]?f=", "", req$QUERY_STRING %||% "")))
+      fp <- file.path(dirname(html_path), f)
+      if (!grepl("\\.xlsx$", f) || !file.exists(fp)) return(jresp(404L, list(error = "no such export")))
+      return(list(status = 200L, headers = list(`Content-Type` = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        `Content-Disposition` = sprintf('attachment; filename="%s"', f), `Cache-Control` = "no-store"), body = readBin(fp, "raw", file.info(fp)$size)))
+    }
+    t0 <- Sys.time()
+    q <- fromJSON(rawToChar(read_body(req)), simplifyVector = TRUE, simplifyDataFrame = FALSE, simplifyMatrix = FALSE)
+    r <- tryCatch(write_export(q), error = function(e) list(error = conditionMessage(e)))
+    if (!is.null(r$error)) { log_line("export failed: ", r$error); return(jresp(500L, r)) }
+    log_line(sprintf("export: %s (%d sheets, %.1f MB, %.1f s)", r$file, length(q$sheets), r$size / 1e6, as.numeric(Sys.time() - t0, units = "secs")))
+    return(jresp(200L, r))
   }
   if (path == "/api/state") {   # the viewer's settings, kept beside the file
     sp <- state_path()
