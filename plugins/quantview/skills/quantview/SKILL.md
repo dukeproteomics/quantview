@@ -75,6 +75,7 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   the DPDP app / pipeline 10e: each peptide's mean +- SD per group as log2 intensity or z-score (per peptide over the shown
   samples, as the app's peptide_zscore), in protein position order (PEP.PeptidePosition, packed as prec.pos) or by intensity, for
   the comparison's samples (+ SPQC) or all; or its precursors per sample. A peptide = sum of its normalized measured precursors.
+  Zoom: drag across the peptides to show only that range (st.ppZoom, per protein and order); double-click or Reset zoom.
 - Pop-out (compare.js): ⤢ on the volcano, scatter, heatmap, Venn (st.pop = "cmp": the tab with its protein view, tabs in the window
   header) and the protein view (st.pop = "prot") opens a big window in the page, redrawn at that size; ⤡ Back, Esc or a click on
   the backdrop puts it back. While popped out the plot is drawn only in the window (unique element ids); render() closes the

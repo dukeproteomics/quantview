@@ -334,7 +334,8 @@ function pepPlot(r, pi, k, W, big) {
   const ord = rows.slice();
   if (o.show === "pep" && o.order === "pos" && hasPos) ord.sort((x, y) => (x.pos || 1e9) - (y.pos || 1e9) || x.seq.localeCompare(y.seq));
   else ord.sort((x, y) => (mean(y.v) || -99) - (mean(x.v) || -99));
-  const MAX = o.show === "pep" ? 300 : 30, shown = ord.slice(0, MAX);
+  const zk = `${pi}:${o.show}:${o.order}:${ord.length}`, PZ = o.show === "pep" && st.ppZoom?.key === zk ? st.ppZoom : null;
+  const MAX = o.show === "pep" ? 300 : 30, off = PZ ? PZ.a : 0, shown = PZ ? ord.slice(PZ.a, PZ.b + 1) : ord.slice(0, MAX);
   const vals = shown.map(x => z ? zRow(x.v, as) : as.map(a => x.v[a]));   // [row][index into as]
   const H = big ? Math.max(300, Math.floor(window.innerHeight * .95 - 560)) : 260, refs = (g, mg, Y) => z ? [0, 1, -1].map(y => `<line x1="${mg.l}" x2="${W - mg.r}" y1="${Y(y)}" y2="${Y(y)}" stroke="#333" stroke-dasharray="1 3"/>`).join("") : "";
   let body;
@@ -354,7 +355,8 @@ function pepPlot(r, pi, k, W, big) {
       b += `<rect x="${cx - w / 2}" y="${Math.min(y0, y1)}" width="${w}" height="${Math.max(.5, Math.abs(y0 - y1))}" fill="${gcol(gn)}" stroke="#333" stroke-width=".5" data-tip="${esc(tip)}"/>`;
       if (sd > 0) b += `<path d="M${cx},${Y(mu - sd)}V${Y(mu + sd)}M${cx - w / 4},${Y(mu + sd)}h${w / 2}M${cx - w / 4},${Y(mu - sd)}h${w / 2}" stroke="#222" fill="none"/>`; }));
     const leg = gs.map(gn => `<span style="margin-right:8px"><i class="swatch" style="background:${gcol(gn)}"></i>${esc(gn)}</span>`).join("");
-    body = `<div style="overflow-x:auto;max-width:${W}px">${QC_.svg(Wp, H, b).replace("<svg ", `<svg style="width:${Wp}px;max-width:none" `)}</div>` + `<div class="plotnote">${leg}${peps.length} peptide${peps.length === 1 ? "" : "s"}${peps.length > MAX ? `, the first ${MAX} shown` : ""}${Wp > W ? " (scroll sideways)" : ""}; ${o.order === "pos" && hasPos ? "x: position in the protein (start-stop)" : hasPos ? "sorted by intensity" : "no positions in this report: sorted by intensity"}${z ? ". z-score: each peptide centred on its mean over the shown samples, in SDs (as the DPDP app)" : ""}. Hover a bar for the sequence.</div>`;
+    body = `<div style="overflow-x:auto;max-width:${W}px"><div class="ppz" style="position:relative;width:${Wp}px;cursor:crosshair" data-key="${esc(zk)}" data-ml="${mg.l}" data-bw="${bw}" data-off="${off}" data-n="${shown.length}">${QC_.svg(Wp, H, b).replace("<svg ", `<svg style="width:${Wp}px;max-width:none" `)}</div></div>` +
+      `<div class="plotnote">${PZ ? `<b>Zoomed</b>: peptides ${PZ.a + 1}–${PZ.b + 1} of ${peps.length} <button class="btn" data-ppunzoom style="padding:0 6px">Reset zoom</button> · ` : peps.length > 1 ? "Drag across peptides to zoom in; double-click to zoom out. " : ""}${leg}${peps.length} peptide${peps.length === 1 ? "" : "s"}${!PZ && peps.length > MAX ? `, the first ${MAX} shown` : ""}${Wp > W ? " (scroll sideways)" : ""}; ${o.order === "pos" && hasPos ? "x: position in the protein (start-stop)" : hasPos ? "sorted by intensity" : "no positions in this report: sorted by intensity"}${z ? ". z-score: each peptide centred on its mean over the shown samples, in SDs (as the DPDP app)" : ""}. Hover a bar for the sequence.</div>`;
   } else {
     const fl = vals.flat().filter(v => v === v); let lo = Math.min(...fl), hi = Math.max(...fl); const pd = (hi - lo) * .05 || .5; lo -= pd; hi += pd;
     const mg = { l: 52, r: 10, t: 10, b: 60 }, { Xc, Y, g } = QC_.catFrame(W, H, mg, as.map(a => sLabel(cols[a])), lo, hi, z ? "z-score" : "log2 (normalized)", { colors: as.map(a => sColor(cols[a])), bold: true });
@@ -369,6 +371,23 @@ function pepPlot(r, pi, k, W, big) {
 }
 function bindPepPlot(el) {
   $$("[data-pp]", el).forEach(c => c.onchange = () => { const o = PPO(); o[c.dataset.pp] = c.type === "checkbox" ? c.checked : c.value; st.pp = o; persist(); render(); });
+  $$("[data-ppunzoom]", el).forEach(b => b.onclick = () => { st.ppZoom = null; render(); });
+  // drag across the peptides to show only those; double-click goes back
+  $$(".ppz", el).forEach(z => {
+    const ml = +z.dataset.ml, bw = +z.dataset.bw, off = +z.dataset.off, n = +z.dataset.n, at = e => e.clientX - z.getBoundingClientRect().left;
+    let x0 = null, rect = null;
+    const move = e => { if (x0 == null) return; const x = at(e);
+      if (!rect && Math.abs(x - x0) > 6) { rect = document.createElement("div"); rect.className = "zrect"; z.appendChild(rect); }
+      if (rect) Object.assign(rect.style, { left: Math.min(x, x0) + "px", width: Math.abs(x - x0) + "px", top: "10px", bottom: "66px" }); };
+    const up = e => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+      if (x0 == null) return; const x = at(e), a = x0; x0 = null; if (!rect) return; rect.remove(); rect = null;
+      if (Math.abs(x - a) <= 6) return;
+      const i0 = Math.max(0, Math.floor((Math.min(x, a) - ml) / bw)), i1 = Math.min(n - 1, Math.floor((Math.max(x, a) - ml) / bw));
+      if (i1 < i0) return;
+      st.ppZoom = { key: z.dataset.key, a: off + i0, b: off + i1 }; render(); };
+    z.onmousedown = e => { if (e.button) return; e.preventDefault(); x0 = at(e); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); };
+    z.ondblclick = () => { if (st.ppZoom) { st.ppZoom = null; render(); } };
+  });
 }
 
 /* ---------- the proteins table: search, filter, sort, stars ---------- */
