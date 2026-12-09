@@ -20,4 +20,5 @@ Framework: the Scaffold Q+S / DIA / DDA and Perseus manuals (findings in `docs/m
 - Data and outputs (`data/`, `experiments/`, *.quantview.html) are git-ignored; never commit data.
 - The analyst makes every decision; Claude recommends and explains. Show all the plots a step makes.
 - Preview: `google-chrome --headless=new --window-size=1600,1000 --virtual-time-budget=30000 --screenshot=x.png "file://<html>#view=qc"`.
-- Commit only when the user asks.
+- Commit only when the user asks. Repo: https://github.com/dukeproteomics/quantview (public). Commit as the repo-local identity
+  `dukeproteomics`; push uses the repo-local gh credential helper (as in Claude_Shiny), never the global one.
