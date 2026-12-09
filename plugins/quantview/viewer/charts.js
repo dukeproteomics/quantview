@@ -86,7 +86,7 @@ const QC_ = (() => {
   }
   /* matrix heatmap (n x n) with values; cells carry data-act for clicks */
   function heat(W, labels, colors, val, colour, o = {}) {
-    const n = labels.length, m = { l: 90, t: 90 }, c = Math.min(46, (W - m.l - 10) / n), H = m.t + n * c + 10;
+    const n = labels.length, m = { l: 90, t: 90 }, c = Math.min(o.maxCell || 46, (W - m.l - 10) / n), H = m.t + n * c + 10;
     let b = "";
     labels.forEach((l, i) => {
       b += `<text x="${m.l - 5}" y="${m.t + (i + .6) * c}" text-anchor="end" class="lab" style="fill:${colors[i]}">${esc(l)}</text>`;
@@ -112,9 +112,11 @@ const QC_ = (() => {
     if (o.xr) [x0, x1] = o.xr; else { const v = QS.finite(xs); [x0, x1] = pad(QS.quantile(QS.sortNum(v), .001), QS.quantile(QS.sortNum(v), .999)); }
     if (o.yr) [y0, y1] = o.yr; else { const v = QS.finite(ys); [y0, y1] = pad(QS.quantile(QS.sortNum(v), .001), QS.quantile(QS.sortNum(v), .999)); }
     const m = { l: 56, r: 12, t: 10, b: 38 }, fr = frame(W, H, m, x0, x1, y0, y1, o.xl || "", o.yl || "", o);
-    let over = fr.g;
+    const cid = "sclip" + (++scatter.n);   // lines stay inside the plot area (box zoom)
+    let over = fr.g + `<defs><clipPath id="${cid}"><rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}"/></clipPath></defs><g clip-path="url(#${cid})">`;
     (o.lines || []).forEach(l => { if (l.pts.length) over += `<path d="M${l.pts.map(p => `${fr.X(p[0]).toFixed(1)},${fr.Y(p[1]).toFixed(1)}`).join("L")}" fill="none" stroke="${l.color}" stroke-width="${l.width || 2}" ${l.dash ? `stroke-dasharray="${l.dash}"` : ""}/>`; });
     if (o.diag) over += `<line x1="${fr.X(Math.max(x0, y0))}" y1="${fr.Y(Math.max(x0, y0))}" x2="${fr.X(Math.min(x1, y1))}" y2="${fr.Y(Math.min(x1, y1))}" stroke="#c00" stroke-dasharray="4 3"/>`;
+    over += `</g>`;
     (o.marks || []).forEach(p => over += `<circle cx="${fr.X(p.x)}" cy="${fr.Y(p.y)}" r="${p.r || 5}" fill="${p.color}" stroke="#000" data-tip="${esc(p.tip || "")}" ${p.act ? `data-act="${p.act}"` : ""} style="cursor:pointer"/>` + (p.label ? `<text x="${fr.X(p.x) + 7}" y="${fr.Y(p.y) + 4}" class="lab">${esc(p.label)}</text>` : ""));
     box.innerHTML = `<div class="scat" style="width:${W}px;height:${H}px"><canvas width="${W * 2}" height="${H * 2}" style="width:${W}px;height:${H}px"></canvas>${svg(W, H, over)}</div>`;
     const cv = box.querySelector("canvas"), ctx = cv.getContext("2d"); ctx.scale(2, 2);
@@ -129,6 +131,7 @@ const QC_ = (() => {
     ctx.restore();
     return fr;
   }
+  scatter.n = 0;
   /* histogram from pre-binned counts: series [{name, color, h:[counts]}] stacked; bins start at lo, width bw */
   function hist(W, H, lo, bw, series, xl, yl) {
     const nb = series[0].h.length, tot = Array.from({ length: nb }, (_, b) => series.reduce((a, s) => a + s.h[b], 0));

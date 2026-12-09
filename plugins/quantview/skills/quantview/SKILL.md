@@ -80,6 +80,10 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   the backdrop puts it back. While popped out the plot is drawn only in the window (unique element ids); render() closes the
   window when no view filled it. Box zoom on the volcano and the scatter: drag a rectangle; double-click or Reset zoom goes back
   (st.zoom, keyed by plot, axes and comparison; not saved).
+- QC tabs and Process plots: every card gets ⤢ (viewer.js cardPops; st.pop = "card:qc:<tab>:<n>" or "card:proc:<step>:<n>"):
+  the tab's cards are drawn again in the big window with BIG = its size (plotW and the Process W return BIG.w, PH(h) the height)
+  and only card n is shown; the page shows a placeholder. Box zoom (compare.js boxZoom, st.zoom) also on the QC pair plot, the CV
+  scatter and the Process volcano; QC_.scatter clips its lines to the plot area.
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
   sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),
   Methods (text written from the applied settings and the result; copy / .txt), Settings (tree of every step with its Accept
