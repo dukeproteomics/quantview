@@ -373,14 +373,19 @@ function renderOrganize() {
     <td><select data-sg="${j}">${d.groups.map(g => `<option ${g.name === s.group ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select> <i class="swatch" style="background:${sColor(j)}"></i></td>
     <td>${esc(S[j].id)}</td><td class="num">${S[j].col + 1}</td><td class="num">${S[j].spike ?? ""}</td><td>${S[j].id_ok ? "<span class='ok'>✔</span>" : "<span class='bad'>✖</span>"}</td><td>${esc(S[j].run)}</td>
     <td class="num">${C.counts.protein[j].toLocaleString()}</td><td class="num">${C.counts.precursor[j].toLocaleString()}</td></tr>`).join("");
+  // the Samples table and the design matrix can pop out into the big window (user, 2026-12-09); drawn only there while out
+  const samplesTbl = `<table class="grid"><tr><th>Use</th><th>Label</th><th>Group</th><th>ID</th><th>Report column</th><th>QC spike</th><th>ID ok</th><th>Run</th><th>Proteins</th><th>Precursors</th></tr>${rows}</table>`;
+  const dmHtml = `${dm}<div class="plotnote">Each cell is a possible comparison between two groups. Two or more replicates in both groups allow a statistical test; the comparisons themselves are chosen in <b>Compare</b>. QC groups (SPQC) are not compared.</div>`;
+  const popS = st.pop === "org:samples", popD = st.pop === "org:dm";
   v.innerHTML = `<div class="split-v grow">
     <div class="pane"><div class="pane-title">Groups <span class="badge">drag a sample to another group</span><button class="btn" id="addg">+ New group</button>
       <button class="btn" data-act="reset-design">Reset to sample sheet</button></div><div class="org">${boxes}</div></div>
     <div class="split-h grow">
-      <div class="pane grow"><div class="pane-title">Samples</div><div class="pane-body"><table class="grid"><tr><th>Use</th><th>Label</th><th>Group</th><th>ID</th><th>Report column</th><th>QC spike</th><th>ID ok</th><th>Run</th><th>Proteins</th><th>Precursors</th></tr>${rows}</table></div></div>
-      <div class="pane" style="width:420px"><div class="pane-title">Design matrix (comparisons possible)</div><div class="pane-body" style="padding:6px 10px">${dm}
-        <div class="plotnote">Each cell is a possible comparison between two groups. Two or more replicates in both groups allow a statistical test; the comparisons themselves are chosen in <b>Compare</b>. QC groups (SPQC) are not compared.</div></div></div>
+      <div class="pane grow"><div class="pane-title">Samples${popS ? "" : popBtn("org:samples")}</div><div class="pane-body">${popS ? popHere() : samplesTbl}</div></div>
+      <div class="pane" style="width:420px"><div class="pane-title">Design matrix (comparisons possible)${popD ? "" : popBtn("org:dm")}</div><div class="pane-body" style="padding:6px 10px">${popD ? popHere() : dmHtml}</div></div>
     </div></div>`;
+  if (popS) popBox("Samples").innerHTML = `<div style="flex:1;overflow:auto">${samplesTbl}</div>`;
+  if (popD) popBox("Design matrix (comparisons possible)").innerHTML = `<div style="flex:1;overflow:auto;font-size:14px">${dmHtml}</div>`;
   const ch = () => { designChanged(); refresh(); };
   $$("[data-gc]", v).forEach(el => el.onchange = () => { d.groups[+el.dataset.gc].color = el.value; ch(); });
   $$("[data-gn]", v).forEach(el => el.onchange = () => {
@@ -390,9 +395,9 @@ function renderOrganize() {
     d.samples.forEach(s => { if (s.group === g.name) { s.group = nn; const mm = s.label.match(rx); if (mm) s.label = nn + "_" + mm[1]; } }); g.name = nn; ch();
   });
   $$("[data-gq]", v).forEach(el => el.onchange = () => { d.groups[+el.dataset.gq].spqc = el.checked; ch(); });
-  $$("[data-inc]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.inc].include = el.checked; ch(); });
-  $$("[data-lab]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.lab].label = el.value.trim() || S[+el.dataset.lab].label; ch(); });
-  $$("[data-sg]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.sg].group = el.value; ch(); });
+  $$("[data-inc]").forEach(el => el.onchange = () => { d.samples[+el.dataset.inc].include = el.checked; ch(); });
+  $$("[data-lab]").forEach(el => el.onchange = () => { d.samples[+el.dataset.lab].label = el.value.trim() || S[+el.dataset.lab].label; ch(); });
+  $$("[data-sg]").forEach(el => el.onchange = () => { d.samples[+el.dataset.sg].group = el.value; ch(); });
   $("#addg").onclick = () => { let k = 1; while (d.groups.some(g => g.name === "Group" + k)) k++; d.groups.push({ name: "Group" + k, color: PAL[d.groups.length % PAL.length], spqc: false }); ch(); };
   $$(".chip", v).forEach(c => c.ondragstart = e => e.dataTransfer.setData("text/plain", c.dataset.j));
   $$(".gbox", v).forEach(b => {
