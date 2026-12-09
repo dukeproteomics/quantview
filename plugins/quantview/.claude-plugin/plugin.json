@@ -1,0 +1,9 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "quantview",
+  "version": "0.0.1",
+  "description": "QuantView: Scaffold-style quantitative proteomics app. Load a Spectronaut / DIA-NN report and its sample sheet, organize the groups, QC the data, try processing choices and see their effect live, compare groups.",
+  "author": { "name": "Duke Proteomics" },
+  "keywords": ["proteomics", "spectronaut", "DIA", "quantitation", "statistics", "viewer"],
+  "skills": ["./skills/"]
+}

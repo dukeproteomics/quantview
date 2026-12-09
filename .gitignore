@@ -1,0 +1,12 @@
+# data and outputs never go in git
+data/
+experiments/
+*.raw
+*.htrms
+*.tsv
+*.parquet
+*.xlsx
+*.quantview.html
+*.pdf
+__pycache__/
+*.pyc

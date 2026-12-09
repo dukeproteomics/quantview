@@ -1,0 +1,59 @@
+# QuantView R engine: serves one QuantView file and runs its processing chain.
+#   Rscript engine/server.R --html=<experiment>.quantview.html [--port=8790]
+# then open http://127.0.0.1:<port>/ . Listens on 127.0.0.1 only; requests whose Host is not this address are refused (so another
+# web page can't read the data through the browser), and no CORS headers are sent.
+#   GET  /             the QuantView page
+#   GET  /api/ping     engine version and the methods it has
+#   POST /api/init     the chain input (binary, viewer/engine.js packInput); kept in memory, one dataset at a time
+#   POST /api/run      {"id": input id, "params": settings} -> the result (binary); 409 when the input is not loaded
+
+args <- commandArgs(trailingOnly = TRUE)
+opt <- list(port = "8790"); for (a in args) if (grepl("^--[^=]+=", a)) opt[[sub("^--([^=]+)=.*", "\\1", a)]] <- sub("^--[^=]+=", "", a)
+if (is.null(opt$html)) stop("usage: Rscript server.R --html=<file.quantview.html> [--port=8790]")
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE)[1])))
+source(file.path(here, "chain.R")); source(file.path(here, "wire.R"))
+suppressPackageStartupMessages({ library(httpuv); library(jsonlite) })
+html_path <- normalizePath(opt$html, mustWork = TRUE); port <- as.integer(opt$port)
+
+ENGINE <- list(engine = "R", r = paste(R.version$major, R.version$minor, sep = "."),
+               packages = as.list(vapply(c("limma", "edgeR", "limpa", "vsn", "iq", "imputeLCMD"), function(p) as.character(utils::packageVersion(p)), "")),
+               norm = c("sltmm", "sl", "tmm", "median", "medianratio", "loess", "rt", "rt_loess", "rlr", "quantile", "vsn", "none"),
+               impute = c("perseus", "duke", "bottomx", "minprob", "qrilc", "none", "limpa"),
+               rollup = c("sum", "maxlfq", "topn", "medpolish", "limpa"), test = c("welch", "moderated", "dpcde"))
+STATE <- new.env(); STATE$input <- NULL
+
+log_line <- function(...) cat(format(Sys.time(), "%H:%M:%S "), ..., "\n", sep = "")
+resp <- function(status, body, type = "application/json") list(status = status, headers = list(`Content-Type` = type, `Cache-Control` = "no-store"), body = body)
+jresp <- function(status, x) resp(status, as.character(toJSON(x, auto_unbox = TRUE, digits = NA, null = "null")))
+allowed_hosts <- c(paste0("127.0.0.1:", port), paste0("localhost:", port))
+read_body <- function(req) { inp <- req$rook.input; inp$rewind(); inp$read() }
+
+handle <- function(req) {
+  if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
+  path <- req$PATH_INFO; method <- req$REQUEST_METHOD
+  if (method == "GET" && path %in% c("/", "/index.html"))
+    return(resp(200L, readBin(html_path, "raw", file.info(html_path)$size), "text/html; charset=utf-8"))
+  if (method == "GET" && path == "/api/ping") return(jresp(200L, c(ENGINE, list(file = basename(html_path), loaded = STATE$input$id))))
+  if (method == "POST" && path == "/api/init") {
+    msg <- wire_unpack(read_body(req)); id <- msg$header$id
+    if (!identical(id, STATE$input$id)) { STATE$input <- wire_input(msg); qv_clear_cache()
+      log_line("input ", id, ": ", STATE$input$n, " precursors x ", STATE$input$m, " samples") }
+    return(jresp(200L, list(ok = TRUE, id = id)))
+  }
+  if (method == "POST" && path == "/api/run") {
+    q <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE)
+    if (is.null(STATE$input) || !identical(q$id, STATE$input$id)) return(jresp(409L, list(error = "input not loaded")))
+    t0 <- Sys.time()
+    r <- tryCatch(qv_run(STATE$input, q$params), error = function(e) e)
+    if (inherits(r, "error")) { log_line("error: ", conditionMessage(r)); return(jresp(500L, list(error = conditionMessage(r)))) }
+    body <- wire_result(r)
+    log_line(sprintf("run %s/%s/%s/%s/%s: %.2f s (%s)", q$params$filter$minAll, q$params$norm$method, q$params$impute$method, q$params$rollup$method,
+                     q$params$stats$test, as.numeric(Sys.time() - t0, units = "secs"), paste(names(r$t), round(unlist(r$t)), sep = " ", collapse = ", ")))
+    return(resp(200L, body, "application/octet-stream"))
+  }
+  jresp(404L, list(error = "not found"))
+}
+
+srv <- startServer("127.0.0.1", port, list(call = function(req) tryCatch(handle(req), error = function(e) jresp(500L, list(error = conditionMessage(e))))))
+log_line("QuantView R engine: http://127.0.0.1:", port, "/  (", basename(html_path), ")")
+while (TRUE) service(100)

@@ -1,0 +1,58 @@
+# QuantView plan and status
+
+See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings.md for the manuals.
+
+| Phase | What | Status |
+|---|---|---|
+| 1 | Skeleton: builder (`python3 -m quantview new / build`), data packing, viewer chrome; Load, Organize, QC views on 11488 | first version built 2026-12-08, waiting for user review |
+| 2 | Live processing chain (filter, normalize, impute, rollup) in a worker; before/after; downstream-effect strip; A/B compare | first version built 2026-12-08, waiting for user review |
+| 3 | Comparisons, tests, volcano / scatter / heatmap / Venn, protein view | |
+| 2b | R engine: processing in R (filter, normalize incl. vsn, impute, rollup, stats, limpa), page = interface | built 2026-12-08, waiting for user review |
+| 4 | Peptide / PTM level, Publish (results saved into the file), Claude recommendations, LIMS sample sheet, sessions | |
+
+## Pilot data
+- 11488: `/home/user/Claude_Shiny/data/input/11488/20261104_140253_11488_Enkbayar_103126_Report.tsv` (Spectronaut precursor
+  pivot: 131,975 precursors, 9 runs; per run EG.ApexRT, EG.Qvalue, EG.IsImputed, EG.TotalQuantity), design
+  `11488_SampleList_110226.xlsx` (A x3, B x3, SPQC x3; casein spike 1/2/1.5; ADH constant).
+
+## Phase 1 notes (2026-12-08)
+- Build: `cd plugins/quantview && python3 -m quantview new --report .. --samples .. --dir ../../experiments/11488`, then `build`.
+  11488: 2.5 s, 11.3 MB html (precursor matrix float32, RT uint16, q-value / imputed codes uint8, annotation JSON).
+- Protein / peptide values in QC are raw sums of the precursors that pass the q cutoff (rollup choices come in Process).
+- 11488 finding: casein does not follow the 1 / 2 / 1.5 design. A_2 has ~25x the casein of the other samples, B_1 and B_3
+  (level 2) are at the level-1 amount, and SPQC is ~5x (consistent with a pool that includes A_2). ADH is constant (CV 4-6%).
+
+## Phase 2 notes (2026-12-08): everything computes in the browser (user: "compute it all in the browser like QualView")
+- `viewer/process.js` = the chain, run in a Web Worker (`worker.js`; inlined as a text/plain block, started from a Blob URL;
+  falls back to the page if workers are unavailable). Stages are cached (3 entries each), so changing a later step is instant.
+  A second worker runs "Compare all methods". 11488 chain in Chrome: ~0.7 s; loess 5 s, RT + loess 8.5 s.
+- Ported from the DPDP app/pipeline (spec from reading the code): noise (inflection), filters (min measured, % of a group,
+  misaligned, re-min, group CV, app precursor quality, SPQC ratio), normalizations (sl, sltmm, tmm = edgeR TMM sumTrim 0.1,
+  median, medianratio, loess / rt / rt_loess = R clowess port, rlr = MASS rlm Huber, quantile), imputation (duke + bottom-X,
+  bottom-X, perseus, minprob, qrilc by inversion instead of R's Gibbs sampler, none), rollup (sum, MaxLFQ, top-N, medpolish),
+  stats (Welch t = DPDP default, moderated t = limma legacy eBayes, BH, missing factor, Up/Down). R's set.seed(123) MT RNG and
+  rnorm inversion are reproduced exactly.
+- Verified against R: runif/rnorm, TMM, lowess, medpolish, MaxLFQ, ntile, Welch p / BH, limma (legacy) moderated p exact.
+  Against the app's 11488 reference db (data/reference_shiny/11488_110226.db; its settings: misaligned 51, precursor quality
+  and SPQC ratio on, old exclude rule, sltmm with TMM from the imputed table, duke, MaxLFQ + scale): same 127,756 precursors,
+  imputed values within 6e-6, protein values within 1e-6 log2.
+- App quirk kept on purpose: duke bin SDs are sqrt(SS/k) (sd() ran after the average column was added). sltmm TMM: default =
+  pipeline (measured values); the app's version (imputed table) is an option.
+- Not in the browser: vsn, limpa (need R: local server, phase 4); pipeline "profile" precursor quality.
+- Default chain (recommended): lab filters, sltmm, perseus (benchmark FDR), sum, Welch / FC 1.5 / p 0.05 raw / mf 0.6.
+- 11488 observations: normalization methods barely differ (SPQC CV 5.6-6.0%, rt / rt_loess lowest); duke gives more raw-p calls
+  (206 vs 92) and higher group separation than perseus, the pattern the benchmark flagged as inflated false calls; 0-2 BH hits.
+
+## Phase 2b notes (2026-12-08): R is the engine (user: "make R the engine, browser the interface")
+- Why (measured on 11488): R is not faster for the ported methods (whole JS chain ~0.7 s; TMM 0.57 s in R), but it gives one
+  reference implementation, every R method (limpa, vsn, current limma, later Bioconductor), big studies, and server-side state.
+- `python3 -m quantview serve --dir experiments/11488` -> http://127.0.0.1:8790/. The page pings `api/ping`; if there, the chain
+  runs in R through a Worker-like transport (one request at a time; a newer run replaces a waiting one). Input sent once per
+  data + design (stable id, so a reload reuses the engine's cache); 6 cached entries per stage. Host header checked, no CORS.
+- Parity R vs JS on 11488 (`scratchpad par.js / par.R`), 22 configs: same kept precursors and imputed cells, values within 1e-6
+  (float32), p within 1e-4 in log10, same Up/Down counts; except quantile (preprocessCore, 0.01 log2) and QRILC (R's Gibbs
+  sampler), as expected. App-reference settings: 127,756 precursors, as the app.
+- limpa = impute "None: limpa detection model", rollup DPC-Quant, test dpcDE, linked (choosing one sets the others). Default
+  when the engine is there. 11488: 17 s first run (DPC-Quant 15.8 s), then later steps instant. Impute step shows the DPC.
+- 11488 limpa vs Perseus / sum / moderated: SPQC CV 8.2 vs 6.0%, Up/Down 124/103 vs 119/81, BH 1 vs 3, casein error 1.89 vs
+  2.42 log2 (but the casein design does not hold on 11488), ADH CV 9.4 vs 9.7%.

@@ -1,0 +1,890 @@
+/* QuantView viewer: a Scaffold-style app for quantitative DIA proteomics. All data is embedded (gzip + base64).
+   Processing runs in the R engine (engine/server.R) when the page is opened from it; without it, the in-page JS chain
+   (process.js, verified against R) is the offline fallback, without the R-only methods (vsn, limpa). */
+(async function () {
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+const { esc, f: fmt } = QC_;
+
+async function inflate(id) {
+  const s = $("#" + id).textContent.trim();
+  if (!s) return new ArrayBuffer(0);
+  const bin = atob(s), u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+}
+let D, Q, RT16, U8;
+try {
+  D = JSON.parse(new TextDecoder().decode(await inflate("qn-data")));
+  Q = new Float32Array(await inflate("qn-f32")); RT16 = new Uint16Array(await inflate("qn-u16")); U8 = new Uint8Array(await inflate("qn-u8"));
+} catch (e) {
+  $("#loading").textContent = "Could not open this file (" + e.message + "). Please use a current Chrome, Edge, Firefox or Safari.";
+  return;
+}
+const ENGINE = await QW.ping();   // the R engine, when the page came from it
+$("#loading").remove();
+
+const S = D.samples, m = S.length, N = D.prec.n, P = D.proteins, PR = D.prec;
+const QCODE = U8.subarray(0, N * m), IMP = U8.subarray(N * m, 2 * N * m);
+const PAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647", "#8c564b", "#17becf"];
+const SPQC_COL = "#7f7f7f";
+const LEVELS = { protein: "Protein groups", peptide: "Peptides", precursor: "Precursors" };
+const KEY = "quantview:" + (D.meta.name || "") + ":" + (D.meta.built || "");
+
+/* ---------- state ---------- */
+function sheetDesign() {
+  const names = [...new Set(S.map(s => s.group))];
+  const nonQ = names.filter(g => !/spqc|pool/i.test(g)), q = names.filter(g => /spqc|pool/i.test(g));
+  return { groups: [...nonQ, ...q].map((g, i) => ({ name: g, color: /spqc|pool/i.test(g) ? SPQC_COL : PAL[i % PAL.length], spqc: /spqc|pool/i.test(g) })),
+           samples: S.map(s => ({ group: s.group, label: s.label, include: true })) };
+}
+const st = { stage: "raw", view: "load", tab: "overview", level: "protein", qthr: 0.01, showSPQC: true, hideContam: false, pair: [0, 1],
+             pcx: 0, pcy: 1, approved: false, design: sheetDesign() };
+try { const sv = JSON.parse(localStorage.getItem(KEY) || "null"); if (sv) Object.assign(st, sv); } catch (e) { }
+function persist() {
+  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, stage: st.stage })); } catch (e) { }
+}
+(location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
+  if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
+
+const grp = name => st.design.groups.find(g => g.name === name) || { name, color: "#999", spqc: false };
+const sGroup = j => grp(st.design.samples[j].group);
+const sColor = j => sGroup(j).color;
+const sLabel = j => st.design.samples[j].label;
+
+/* ---------- computing ---------- */
+let C = {};   // current results
+function rollup(valid, keyOf, nKeys) {
+  const lin = new Float64Array(nKeys * m), cnt = new Uint16Array(nKeys * m);
+  for (let i = 0; i < N; i++) {
+    const k = keyOf(i); if (k < 0) continue;
+    for (let j = 0; j < m; j++) if (valid[i * m + j]) { lin[k * m + j] += Q[i * m + j]; cnt[k * m + j]++; }
+  }
+  const M = new Float32Array(nKeys * m);
+  for (let x = 0; x < M.length; x++) M[x] = cnt[x] ? Math.log2(lin[x]) : NaN;
+  return M;
+}
+function recalc() {
+  const t0 = performance.now();
+  const code = Math.round(-Math.log10(st.qthr) * 20);
+  const valid = new Uint8Array(N * m);
+  const drop = new Uint8Array(N);
+  if (st.hideContam) for (let i = 0; i < N; i++) if (P[PR.p[i]].flag === "contaminant") drop[i] = 1;
+  for (let i = 0; i < N; i++) {
+    if (drop[i]) continue;
+    for (let j = 0; j < m; j++) { const x = i * m + j, v = Q[x], c = QCODE[x]; valid[x] = v === v && (c === 255 || c >= code) ? 1 : 0; }
+  }
+  const prec = new Float32Array(N * m);
+  for (let x = 0; x < N * m; x++) prec[x] = valid[x] ? Math.log2(Q[x]) : NaN;
+  const pep = rollup(valid, i => PR.s[i], PR.seqs.length), prot = rollup(valid, i => PR.p[i], P.length);
+  const mats = { precursor: prec, peptide: pep, protein: prot };
+  // only rows measured somewhere
+  const rowsOf = M => { const r = []; const n = M.length / m; for (let i = 0; i < n; i++) { for (let j = 0; j < m; j++) if (M[i * m + j] === M[i * m + j]) { r.push(i); break; } } return r; };
+  const counts = {}; for (const L in mats) { counts[L] = new Array(m).fill(0); const M = mats[L], n = M.length / m; for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) if (M[i * m + j] === M[i * m + j]) counts[L][j]++; }
+  const rows = {}; for (const L in mats) rows[L] = rowsOf(mats[L]);
+  C = { valid, mats, counts, rows, M: mats[st.level], R: rows[st.level], ms: 0 };
+  // samples used by plots
+  C.inc = st.design.samples.map((s, j) => s.include ? j : -1).filter(j => j >= 0);
+  C.cols = C.inc.filter(j => st.showSPQC || !sGroup(j).spqc);
+  // the processing chain restarts when what it reads changes: q cutoff, which samples, which groups
+  const sig = JSON.stringify([st.qthr, st.design.samples.map(s => [s.group, s.include]), st.design.groups.map(g => [g.name, g.spqc])]);
+  if (sig !== PROC.sig) { PROC.sig = sig; PROC.res = null; procInit(); }
+  if (st.stage === "proc" && PROC.res) useProcessed();
+  C.ms = performance.now() - t0;
+}
+/* QC on the processed data: precursors = normalized + imputed, peptides = their sums, proteins = the chosen rollup */
+function useProcessed() {
+  const r = PROC.res, k = INPUT.m, cols = INPUT.cols;
+  const prec = new Float32Array(N * m).fill(NaN);
+  r.keep.forEach((i, a) => { for (let b = 0; b < k; b++) prec[i * m + cols[b]] = r.Li[a * k + b]; });
+  const lin = new Float64Array(PR.seqs.length * m), pep = new Float32Array(PR.seqs.length * m).fill(NaN);
+  r.keep.forEach(i => { const s2 = PR.s[i]; for (const j of cols) { const v = prec[i * m + j]; if (v === v) lin[s2 * m + j] += 2 ** v; } });
+  for (let x = 0; x < lin.length; x++) if (lin[x] > 0) pep[x] = Math.log2(lin[x]);
+  const prot = new Float32Array(P.length * m).fill(NaN);
+  r.prot.rows.forEach((pi, a) => { for (let b = 0; b < k; b++) prot[pi * m + cols[b]] = r.prot.M[a * k + b]; });
+  const mats = { precursor: prec, peptide: pep, protein: prot };
+  const rowsOf = M => { const out = [], n2 = M.length / m; for (let i = 0; i < n2; i++) for (let j = 0; j < m; j++) if (M[i * m + j] === M[i * m + j]) { out.push(i); break; } return out; };
+  C.mats = mats; C.rows = {}; C.counts = {};
+  for (const L in mats) { C.rows[L] = rowsOf(mats[L]); C.counts[L] = new Array(m).fill(0); for (const i of C.rows[L]) for (let j = 0; j < m; j++) if (mats[L][i * m + j] === mats[L][i * m + j]) C.counts[L][j]++; }
+  C.M = mats[st.level]; C.R = C.rows[st.level];
+}
+const featName = (L, i) => L === "protein" ? (P[i].gene || P[i].n || P[i].acc) : L === "peptide" ? PR.seqs[i] : (PR.mod[i] || PR.seqs[PR.s[i]]) + "/" + PR.z[i] + "+";
+const featTip = (L, i) => L === "protein" ? `<b>${esc(P[i].gene || P[i].n)}</b> ${esc(P[i].acc)}<br>${esc(P[i].desc)}<br><i>${esc(P[i].org)}</i>` : esc(featName(L, i));
+function colOf(M, j, rows) { const o = new Float32Array(rows.length); rows.forEach((i, k) => o[k] = M[i * m + j]); return o; }
+function groupsInPlay() {
+  const gs = st.design.groups.map(g => ({ ...g, cols: C.cols.filter(j => st.design.samples[j].group === g.name) })).filter(g => g.cols.length);
+  return gs;
+}
+
+/* ---------- chrome ---------- */
+function fillSel(sel, opts, val) { sel.innerHTML = opts.map(([v, l]) => `<option value="${v}" ${v == val ? "selected" : ""}>${l}</option>`).join(""); }
+fillSel($("#level"), Object.entries(LEVELS).filter(([k]) => D.meta.level !== "protein" || k === "protein"), st.level);
+fillSel($("#qthr"), [[0.001, "0.001"], [0.005, "0.005"], [0.01, "0.01"], [0.05, "0.05"], [1, "any"]], st.qthr);
+$("#stage").onchange = e => { st.stage = e.target.value; persist(); refresh(); };
+$("#level").onchange = e => { st.level = e.target.value; persist(); refresh(); };
+$("#qthr").onchange = e => { st.qthr = +e.target.value; persist(); refresh(); };
+
+document.addEventListener("click", e => {
+  const mnu = e.target.closest(".menu");
+  $$(".menu").forEach(x => { if (x !== mnu) x.classList.remove("open"); });
+  if (mnu && !e.target.closest(".dropdown")) mnu.classList.toggle("open");
+  const a = e.target.closest("[data-act]");
+  if (a) { $$(".menu").forEach(x => x.classList.remove("open")); action(a.dataset.act, a); }
+  const nb = e.target.closest(".navbtn"); if (nb) show(nb.dataset.view);
+  const tb = e.target.closest(".tab[data-tab]"); if (tb) { st.tab = tb.dataset.tab; hash(); render(); }
+});
+function action(a, el) {
+  if (a.startsWith("view-")) return show(a.slice(5));
+  if (procAction(a)) return;
+  if (a.startsWith("pair:")) { const [, i, j] = a.split(":"); st.pair = [+i, +j]; return render(); }
+  ({
+    "print": () => window.print(), "export-matrix": exportMatrix, "export-design": exportDesign,
+    "toggle-spqc": () => { st.showSPQC = !st.showSPQC; persist(); refresh(); },
+    "toggle-contam": () => { st.hideContam = !st.hideContam; persist(); refresh(); },
+    "reset-design": () => { st.design = sheetDesign(); persist(); refresh(); },
+    "approve": () => { st.approved = true; persist(); show("organize"); },
+    "help": helpDialog, "glossary": glossaryDialog, "about": aboutDialog,
+  })[a]?.();
+}
+const TITLES = { load: "Load Data", organize: "Organize", qc: "Quality Control", process: "Process", compare: "Compare", publish: "Publish" };
+function hash() { history.replaceState(null, "", `#view=${st.view}${st.view === "qc" ? "&tab=" + st.tab : ""}&level=${st.level}`); }
+function show(v) {
+  st.view = v; hash();
+  $$(".navbtn").forEach(b => b.classList.toggle("active", b.dataset.view === v));
+  $$(".view").forEach(b => b.classList.toggle("active", b.id === "view-" + v));
+  $("#wintitle").textContent = `QuantView - ${TITLES[v]} - ${D.meta.name || ""}`;
+  render();
+}
+function refresh() { recalc(); render(); }
+function render() {
+  $("#chk-spqc").textContent = st.showSPQC ? "✓" : "";
+  $("#chk-contam").textContent = st.hideContam ? "✓" : "";
+  $("#level").value = st.level; $("#stage").value = st.stage === "proc" && PROC.res ? "proc" : "raw";
+  $("#legend").innerHTML = st.design.groups.filter(g => st.design.samples.some(s => s.group === g.name && s.include))
+    .map(g => `<span><i class="swatch" style="background:${g.color}"></i>${esc(g.name)}</span>`).join("");
+  dashboard();
+  ({ load: renderLoad, organize: renderOrganize, qc: renderQC, process: renderProcess, compare: renderCompare, publish: renderPublish })[st.view]();
+  $("#statusbar").textContent = `${D.meta.name} · ${D.meta.format} · ${D.meta.level}-level report · ${C.inc.length} of ${m} samples included · ` +
+    `${LEVELS[st.level].toLowerCase()} shown, ${st.stage === "proc" && PROC.res ? "processed values (" + esc(NORMS[PROC.res.params.norm.method]) + ", " + esc(IMPS[PROC.res.params.impute.method]) + ", " + esc(ROLLS[PROC.res.params.rollup.method]) + ")" : "raw values"} · ` +
+    `engine: ${ENGINE_NAME} · ` + (PROC.res ? `chain: filter ${PROC.res.t.filter.toFixed(0)} · normalize ${PROC.res.t.norm.toFixed(0)} · impute ${PROC.res.t.impute.toFixed(0)} · roll up ${PROC.res.t.rollup.toFixed(0)} · stats ${PROC.res.t.stats.toFixed(0)} ms` : "chain: computing…");
+}
+function dashboard() {
+  const pc = C.rows.protein.length, pp = C.rows.peptide.length, pr = C.rows.precursor.length;
+  const M = C.M, R = C.R; let miss = 0; for (const i of R) for (const j of C.inc) if (M[i * m + j] !== M[i * m + j]) miss++;
+  const ng = new Set(C.inc.map(j => st.design.samples[j].group)).size;
+  $("#dashboard").innerHTML = `<b>${D.meta.name}</b><br>${C.inc.length} samples · ${ng} groups<br>Proteins: <b>${pc.toLocaleString()}</b><br>` +
+    `Peptides: <b>${pp.toLocaleString()}</b><br>Precursors: <b>${pr.toLocaleString()}</b><br>Missing (${st.level}): <b>${fmt(100 * miss / Math.max(1, R.length * C.inc.length), 1)}%</b>`;
+}
+/* tooltip */
+const tip = $("#tip");
+document.addEventListener("mousemove", e => {
+  const t = e.target.closest?.("[data-tip]");
+  if (!t || !t.dataset.tip) return tip.classList.add("hidden");
+  tip.innerHTML = t.dataset.tip; tip.classList.remove("hidden");
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
+});
+function modal(title, html) { $("#modal-title").textContent = title; $("#modal-body").innerHTML = html; $("#modal").classList.remove("hidden"); }
+$("#modal-close").onclick = () => $("#modal").classList.add("hidden");
+$("#modal").addEventListener("click", e => { if (e.target.id === "modal") $("#modal").classList.add("hidden"); });
+
+/* ---------- Load view: setup checklist + Approve Settings ---------- */
+function missingStats(L) {
+  const M = C.mats[L], R = C.rows[L], cols = C.inc;
+  let miss = 0, onoff = 0;
+  const gs = st.design.groups.map(g => cols.filter(j => st.design.samples[j].group === g.name && !g.spqc)).filter(c => c.length);
+  for (const i of R) {
+    for (const j of cols) if (M[i * m + j] !== M[i * m + j]) miss++;
+    const full = gs.map(c => c.every(j => M[i * m + j] === M[i * m + j])), none = gs.map(c => c.every(j => M[i * m + j] !== M[i * m + j]));
+    if (full.some(x => x) && none.some(x => x)) onoff++;
+  }
+  return { pct: 100 * miss / Math.max(1, R.length * cols.length), onoff, n: R.length };
+}
+function loadingSpread() {
+  const tot = C.inc.map(j => { let s = 0; for (let i = 0; i < N; i++) if (C.valid[i * m + j]) s += Q[i * m + j]; return s; });
+  const med = QS.median(tot); return { tot, med, lo: Math.min(...tot) / med, hi: Math.max(...tot) / med };
+}
+function renderLoad() {
+  const v = $("#view-load"), meta = D.meta;
+  const probs = meta.problems || [], flags = { spike: 0, constant: 0, contaminant: 0 };
+  P.forEach(p => { if (flags[p.flag] != null) flags[p.flag]++; });
+  const spqc = S.filter(s => s.spqc).length, groups = [...new Set(S.filter(s => !s.spqc).map(s => s.group))];
+  const ms = missingStats(st.level), ls = loadingSpread();
+  const row = (ok, k, val, ev) => `<div class="steprow"><span class="ic ${ok === true ? "ok" : ok === false ? "bad" : "warn"}">${ok === true ? "✔" : ok === false ? "✖" : "▲"}</span><span class="k">${k}</span><span>${val}${ev ? `<div class="ev">${ev}</div>` : ""}</span></div>`;
+  const lvl = { precursor: "Precursor level (peptide-level data: rolls up to peptides and proteins)", protein: "Protein level", ptm: "PTM site level" }[meta.level];
+  const minRep = Math.min(...groups.map(g => S.filter(s => s.group === g).length));
+  v.innerHTML = `<div class="pane grow"><div class="pane-title">Experiment setup</div><div class="pane-body setup">
+    <h2>${esc(meta.name)} ${meta.project ? `<span class="badge">project ${esc(meta.project)}</span>` : ""}</h2>
+    ${row(true, "Search report", `<b>${esc(meta.report)}</b>`, `${esc(meta.format)} · ${meta.n_columns} columns · ${N.toLocaleString()} rows · built ${esc(meta.built)}`)}
+    ${row(true, "Data type (auto-detected)", `<b>${esc(lvl)}</b>`, meta.evidence.map(esc).join(" · "))}
+    ${row(probs.length ? false : true, "Sample sheet", `<b>${esc(meta.sample_sheet)}</b>: ${m} samples matched to ${m} report columns`, probs.length ? probs.map(esc).join("<br>") : "every sample ID is in its run name")}
+    ${row(groups.length >= 2 ? true : null, "Groups", groups.map(g => `<span class="badge">${esc(g)} ×${S.filter(s => s.group === g).length}</span>`).join(" ") + (spqc ? ` + <span class="badge">SPQC ×${spqc}</span>` : ""), groups.length >= 2 ? `${groups.length} groups to compare; smallest has ${minRep} replicates` : "fewer than two groups: comparisons need two")}
+    ${row(flags.spike || flags.constant ? true : null, "Spike-ins", `casein (by level): ${flags.spike} protein groups · ADH (constant): ${flags.constant}`, "design levels from the sheet's QC Spike Level: " + [...new Set(S.map(s => s.spike))].join(", "))}
+    ${row(true, "Contaminants", `${flags.contaminant} protein groups flagged (trypsin, human keratin)`, `sample organism: ${esc(meta.sample_org)}; flagged, not removed`)}
+    <h2 style="margin-top:14px">Approve settings</h2>
+    <div class="yellowbox">These are the recommended starting settings for this dataset. Change any of them here or later in the toolbar;
+    every view recomputes at once. Filtering, normalization and imputation are chosen in <b>Process</b>, where each choice shows its effect on the final results.</div>
+    <table class="approve"><tr><th>Setting</th><th>Recommended</th><th>Why</th></tr>
+      <tr><td>Analysis level</td><td><select id="ap-level">${Object.entries(LEVELS).map(([k, l]) => `<option value="${k}" ${k === st.level ? "selected" : ""}>${l}</option>`).join("")}</select></td><td class="why">The report has precursors, so proteins (sum of their precursors) and peptides can both be built. Protein level answers "which proteins change".</td></tr>
+      <tr><td>Precursor q-value</td><td><select id="ap-q">${[0.001, 0.005, 0.01, 0.05].map(q => `<option ${q === st.qthr ? "selected" : ""}>${q}</option>`).join("")}</select></td><td class="why">1% is the report's own cutoff; values Spectronaut filtered are already missing.</td></tr>
+      <tr><td>SPQC samples</td><td>QC reference only</td><td class="why">${spqc} pooled QC injections: used to judge precision (CV) and for filters; never in a comparison.</td></tr>
+      <tr><td>Contaminants</td><td>Flag, keep</td><td class="why">${flags.contaminant} flagged groups; lab rule is to flag added material, not remove it. View → Hide Contaminants hides them.</td></tr>
+      <tr><td>Missing values</td><td>Decide in Process</td><td class="why">${fmt(ms.pct, 1)}% missing at ${st.level} level; ${ms.onoff} ${LEVELS[st.level].toLowerCase()} are measured in every sample of one group and absent from another (on/off), which imputation choices affect most.</td></tr>
+      <tr><td>Normalization</td><td>Decide in Process</td><td class="why">Total intensity per sample ranges ${fmt(ls.lo * 100, 0)}%–${fmt(ls.hi * 100, 0)}% of the median: ${ls.hi / ls.lo > 1.15 ? "a loading difference normalization should correct" : "small loading differences"}.</td></tr>
+    </table>
+    <button class="btn primary" data-act="approve">${st.approved ? "Settings approved ✓ — go to Organize" : "Approve settings and organize samples"}</button>
+  </div></div>`;
+  $("#ap-level").onchange = e => { st.level = e.target.value; persist(); refresh(); };
+  $("#ap-q").onchange = e => { st.qthr = +e.target.value; $("#qthr").value = st.qthr; persist(); refresh(); };
+}
+
+/* ---------- Organize: groups (drag samples between them), colours, include, design matrix ---------- */
+function renderOrganize() {
+  const v = $("#view-organize"), d = st.design;
+  const boxes = d.groups.map((g, gi) => {
+    const members = d.samples.map((s, j) => [s, j]).filter(([s]) => s.group === g.name);
+    return `<div class="gbox" data-g="${gi}"><h4><input type="color" value="${g.color}" data-gc="${gi}" title="Group colour">
+      <input type="text" value="${esc(g.name)}" data-gn="${gi}" title="Rename the group">
+      <label title="A pooled QC group: used for CVs, never compared"><input type="checkbox" data-gq="${gi}" ${g.spqc ? "checked" : ""}>QC</label><span class="n">${members.length}</span></h4>
+      <div class="chips">${members.map(([s, j]) => `<div class="chip ${s.include ? "" : "off"}" draggable="true" data-j="${j}" style="border-left-color:${g.color}" data-tip="${esc(S[j].run)}<br>ID ${esc(S[j].id)} · spike ${S[j].spike ?? "-"}">${esc(s.label)} <small>${esc(S[j].id)}</small></div>`).join("")}</div></div>`;
+  }).join("");
+  const gs = d.groups.filter(g => !g.spqc).map(g => ({ g, n: d.samples.filter(s => s.group === g.name && s.include).length })).filter(x => x.n);
+  let dm = `<table class="dm"><tr><th></th>${gs.map(x => `<th style="color:${x.g.color}">${esc(x.g.name)} (n=${x.n})</th>`).join("")}</tr>`;
+  gs.forEach((a, i) => { dm += `<tr><th style="color:${a.g.color}">${esc(a.g.name)}</th>` + gs.map((b, k) => k <= i ? `<td style="background:#f5f5f5"></td>` :
+    `<td title="${esc(b.g.name)} vs ${esc(a.g.name)}">${a.n >= 2 && b.n >= 2 ? "✔ t-test / moderated t" : a.n + b.n >= 3 ? "▲ fold change only" : "✖"}</td>`).join("") + `</tr>`; });
+  dm += `</table>`;
+  const rows = d.samples.map((s, j) => `<tr><td><input type="checkbox" data-inc="${j}" ${s.include ? "checked" : ""}></td><td><input type="text" value="${esc(s.label)}" data-lab="${j}" style="width:90px"></td>
+    <td><select data-sg="${j}">${d.groups.map(g => `<option ${g.name === s.group ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select> <i class="swatch" style="background:${sColor(j)}"></i></td>
+    <td>${esc(S[j].id)}</td><td class="num">${S[j].col + 1}</td><td class="num">${S[j].spike ?? ""}</td><td>${S[j].id_ok ? "<span class='ok'>✔</span>" : "<span class='bad'>✖</span>"}</td><td>${esc(S[j].run)}</td>
+    <td class="num">${C.counts.protein[j].toLocaleString()}</td><td class="num">${C.counts.precursor[j].toLocaleString()}</td></tr>`).join("");
+  v.innerHTML = `<div class="split-v grow">
+    <div class="pane"><div class="pane-title">Groups <span class="badge">drag a sample to another group</span><button class="btn" id="addg">+ New group</button>
+      <button class="btn" data-act="reset-design">Reset to sample sheet</button></div><div class="org">${boxes}</div></div>
+    <div class="split-h grow">
+      <div class="pane grow"><div class="pane-title">Samples</div><div class="pane-body"><table class="grid"><tr><th>Use</th><th>Label</th><th>Group</th><th>ID</th><th>Report column</th><th>QC spike</th><th>ID ok</th><th>Run</th><th>Proteins</th><th>Precursors</th></tr>${rows}</table></div></div>
+      <div class="pane" style="width:420px"><div class="pane-title">Design matrix (comparisons possible)</div><div class="pane-body" style="padding:6px 10px">${dm}
+        <div class="plotnote">Each cell is a possible comparison between two groups. Two or more replicates in both groups allow a statistical test; the comparisons themselves are chosen in <b>Compare</b>. QC groups (SPQC) are not compared.</div></div></div>
+    </div></div>`;
+  const ch = () => { persist(); refresh(); };
+  $$("[data-gc]", v).forEach(el => el.onchange = () => { d.groups[+el.dataset.gc].color = el.value; ch(); });
+  $$("[data-gn]", v).forEach(el => el.onchange = () => {
+    const g = d.groups[+el.dataset.gn], nn = el.value.trim(); if (!nn || d.groups.some(x => x.name === nn)) return render();
+    d.samples.forEach(s => { if (s.group === g.name) s.group = nn; }); g.name = nn; ch();
+  });
+  $$("[data-gq]", v).forEach(el => el.onchange = () => { d.groups[+el.dataset.gq].spqc = el.checked; ch(); });
+  $$("[data-inc]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.inc].include = el.checked; ch(); });
+  $$("[data-lab]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.lab].label = el.value.trim() || S[+el.dataset.lab].label; ch(); });
+  $$("[data-sg]", v).forEach(el => el.onchange = () => { d.samples[+el.dataset.sg].group = el.value; ch(); });
+  $("#addg").onclick = () => { let k = 1; while (d.groups.some(g => g.name === "Group" + k)) k++; d.groups.push({ name: "Group" + k, color: PAL[d.groups.length % PAL.length], spqc: false }); ch(); };
+  $$(".chip", v).forEach(c => c.ondragstart = e => e.dataTransfer.setData("text/plain", c.dataset.j));
+  $$(".gbox", v).forEach(b => {
+    b.ondragover = e => { e.preventDefault(); b.classList.add("over"); };
+    b.ondragleave = () => b.classList.remove("over");
+    b.ondrop = e => { e.preventDefault(); const j = +e.dataTransfer.getData("text/plain"); d.samples[j].group = d.groups[+b.dataset.g].name; ch(); };
+  });
+}
+
+/* ---------- QC view ---------- */
+const QC_TABS = [["overview", "Counts & completeness"], ["dist", "Intensity distributions"], ["corr", "Correlation"], ["cv", "CV vs intensity"],
+  ["pca", "PCA"], ["missing", "Missing values"], ["spike", "Spike-ins"], ["rt", "Retention time"]];
+const QC_HELP = {
+  overview: "How many features were measured in each sample, and how many are measured in all of them. A sample far below the others usually had a loading or instrument problem.",
+  dist: "Distribution of log2 intensities in each sample. Boxes that sit higher or lower than the others show loading differences that normalization should correct; a different shape is a warning sign.",
+  corr: "Pearson correlation of log2 intensities between every pair of samples (features measured in both). Replicates of a group should correlate best with each other. Click a cell to see that pair as a scatter plot.",
+  cv: "Coefficient of variation (standard deviation / mean of the linear intensities) of each feature within each group, against its mean intensity. Low-intensity features vary more; SPQC CVs measure the method's technical precision.",
+  pca: "Principal component analysis of the features measured in every sample (log2, centred). Samples of a group should cluster; the scree plot shows how much of the variation each component explains.",
+  missing: "Where the missing values are. Missing values that pile up at low intensity are 'missing not at random' (below detection); the on/off features (present in one group, absent in another) are the ones imputation changes most.",
+  spike: "The QC spike-ins: casein is added at the design level in the sheet (1 / 2 / 1.5) and yeast ADH at a constant amount. Measured ratios that match the design show that quantification is accurate.",
+  rt: "Retention time of each precursor in each sample minus its median over all samples. A shifted or wide box means that sample's chromatography drifted.",
+};
+function plotW(el, frac = 1, min = 320) {   // card widths: two per row (the tab body may get a scrollbar later)
+  const w = (el.closest(".tabbody") || el).clientWidth - 18 - 12;
+  return Math.max(min, Math.floor(frac === 1 ? w : (w - 8) * frac));
+}
+function card(title, body, help, w) { return `<div class="card" ${w ? `style="width:${w}px"` : ""}><h4>${title}${help ? `<span class="help" data-tip="${esc(help)}">?</span>` : ""}</h4>${body}</div>`; }
+function renderQC() {
+  const v = $("#view-qc");
+  if (!QC_TABS.some(t => t[0] === st.tab)) st.tab = "overview";
+  v.innerHTML = `<div class="pane grow"><div class="tabs">${QC_TABS.map(([k, l]) => `<div class="tab ${k === st.tab ? "active" : ""}" data-tab="${k}">${l}</div>`).join("")}</div>
+    <div class="plotnote" style="padding-top:5px">${QC_HELP[st.tab]}</div><div class="tabbody"><div class="plots" id="qcbody"></div></div></div>`;
+  const box = $("#qcbody");
+  ({ overview: qcOverview, dist: qcDist, corr: qcCorr, cv: qcCV, pca: qcPCA, missing: qcMissing, spike: qcSpike, rt: qcRT })[st.tab](box);
+}
+const L = () => LEVELS[st.level];
+function qcOverview(box) {
+  const W = plotW(box, .5) - 6, cols = C.cols;
+  const per = (Lv, title) => QC_.bars(W, 260, cols.map(j => ({ label: sLabel(j), color: sColor(j), segs: [{ v: C.counts[Lv][j] }], tip: `<b>${esc(sLabel(j))}</b> (${esc(sGroup(j).name)})<br>${C.counts[Lv][j].toLocaleString()} ${title}` })),
+    title, { label: (s, a) => a >= 1e4 ? (a / 1000).toFixed(1) + "k" : a, yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t });
+  // completeness: features measured in >= k of the plotted samples
+  const comp = Lv => { const M = C.mats[Lv], hist = new Array(cols.length + 1).fill(0);
+    for (const i of C.rows[Lv]) { let c = 0; for (const j of cols) if (M[i * m + j] === M[i * m + j]) c++; hist[c]++; }
+    const out = []; let acc = 0; for (let k = cols.length; k >= 1; k--) { acc += hist[k]; out.push([k, acc]); } return out.reverse(); };
+  const cl = ["protein", "peptide", "precursor"].map((Lv, i) => ({ name: LEVELS[Lv], color: ["#257de0", "#f47230", "#00b894"][i], pts: comp(Lv).map(([k, n]) => [k, 100 * n / Math.max(1, C.rows[Lv].length)]), dots: true }));
+  box.innerHTML = card(`${L()} measured per sample`, per(st.level, L().toLowerCase()), "Number measured (q-value at or below the cutoff) in each sample", W + 2) +
+    (st.level === "protein" ? card("Peptides measured per sample", per("peptide", "peptides"), "Stripped sequences with at least one measured precursor", W + 2)
+      : card("Protein groups measured per sample", per("protein", "protein groups"), "", W + 2)) +
+    card("Completeness: % of features measured in at least k samples", QC_.lines(W, 260, cl, `k (of ${cols.length} samples)`, "% of features", { yr: [0, 102] }) +
+      `<div class="keyrow">${cl.map(l => `<span><i style="background:${l.color}"></i>${l.name}: ${fmt(l.pts[l.pts.length - 1][1], 0)}% in all</span>`).join("")}</div>`, "Read the right end: the share of features measured in every sample", W + 2) +
+    card("Precursors per sample: measured vs not", QC_.bars(W, 260, cols.map(j => { const a = C.counts.precursor[j], tot = C.rows.precursor.length;
+      return { label: sLabel(j), color: sColor(j), segs: [{ v: a, color: sColor(j) }, { v: tot - a, color: "#ddd" }], tip: `<b>${esc(sLabel(j))}</b><br>measured ${a.toLocaleString()}<br>missing ${(tot - a).toLocaleString()} (${fmt(100 * (tot - a) / tot, 1)}%)` }; }),
+      "precursors", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), "Grey = precursors seen in some other sample but missing here", W + 2);
+}
+function qcDist(box) {
+  const W = plotW(box, .5) - 6, M = C.M, R = C.R, cols = C.cols;
+  const series = cols.map(j => { const c = colOf(M, j, R), b = QS.boxStats(c); return { label: sLabel(j), color: sColor(j), stats: b, vals: c,
+    tip: b ? `<b>${esc(sLabel(j))}</b> (${esc(sGroup(j).name)})<br>median ${fmt(b.q2)} · IQR ${fmt(b.q1)}–${fmt(b.q3)}<br>n = ${b.n.toLocaleString()}` : "" }; });
+  const all = series.flatMap(s => s.stats ? [s.stats.lo, s.stats.hi] : []), lo = Math.min(...all) - 1, hi = Math.max(...all) + 1;
+  const dens = series.map(s => ({ name: s.label, color: s.color, pts: QS.density(s.vals, lo, hi), width: 1.4, tip: s.label }));
+  const meds = series.map(s => s.stats?.q2), mm = QS.median(meds);
+  const PM = C.mats.precursor, tot = cols.map(j => { let s = 0; for (let i = 0; i < N; i++) { const v = PM[i * m + j]; if (v === v) s += 2 ** v; } return s; }), tm = QS.median(tot);   // raw or processed, as shown
+  box.innerHTML = card(`log2 intensity per sample (${L().toLowerCase()})`, QC_.boxes(W, 300, series, "log2 intensity", { hline: mm }), "Dashed red line: median of the sample medians", W + 2) +
+    card("Density of log2 intensities", QC_.lines(W, 300, dens, "log2 intensity", "density"), "One line per sample, coloured by group", W + 2) +
+    card("Total intensity per sample (% of the median sample)", QC_.bars(W, 260, cols.map((j, k) => ({ label: sLabel(j), color: sColor(j), segs: [{ v: 100 * tot[k] / tm }], tip: `<b>${esc(sLabel(j))}</b><br>${fmt(100 * tot[k] / tm, 1)}% of the median total` })),
+      "% of median", { hline: 100, label: (s, a) => fmt(a, 0) }), "Sum of all measured precursor intensities. Bars far from 100% are loading differences.", W + 2) +
+    card("Median offset from the median sample (log2)", QC_.bars(W, 260, cols.map((j, k) => ({ label: sLabel(j), color: sColor(j), segs: [{ v: Math.abs(meds[k] - mm) }], tip: `<b>${esc(sLabel(j))}</b><br>median ${fmt(meds[k])} (${meds[k] >= mm ? "+" : ""}${fmt(meds[k] - mm)} log2, ×${fmt(2 ** (meds[k] - mm), 2)})` })),
+      "|Δ median| log2", { label: (s, a) => fmt(a, 2) }), "How far each sample's median is from the typical sample", W + 2);
+}
+function qcCorr(box) {
+  const M = C.M, R = C.R, cols = C.cols, k = cols.length;
+  const cc = cols.map(a => colOf(M, a, R)), r = cols.map((_, a) => cols.map((_, b) => a === b ? { r: 1, n: R.length } : QS.pearson(cc[a], cc[b])));
+  let rmin = 1; r.forEach(rr => rr.forEach(x => { if (x.r < rmin) rmin = x.r; }));
+  const lo = Math.max(0, Math.floor(rmin * 50) / 50);
+  if (!cols.includes(st.pair[0]) || !cols.includes(st.pair[1]) || st.pair[0] === st.pair[1]) st.pair = [cols[0], cols[1]];
+  const W = plotW(box, .5) - 6;
+  const hm = QC_.heat(W, cols.map(sLabel), cols.map(sColor), (i, j) => r[i][j].r, x => QC_.seq((x - lo) / (1 - lo)), {
+    fmt: x => x >= .9995 ? "1" : x.toFixed(3).replace(/^0/, ""), tip: (i, j, x) => `<b>${esc(sLabel(cols[i]))}</b> vs <b>${esc(sLabel(cols[j]))}</b><br>r = ${x.toFixed(4)} (n = ${r[i][j].n.toLocaleString()})<br>click to plot`,
+    act: (i, j) => `pair:${cols[i]}:${cols[j]}`, textColor: x => (x - lo) / (1 - lo) > .6 ? "#fff" : "#000" });
+  // within vs between group correlation
+  const within = [], between = [];
+  for (let a = 0; a < k; a++) for (let b = a + 1; b < k; b++) (sGroup(cols[a]).name === sGroup(cols[b]).name ? within : between).push(r[a][b].r);
+  box.innerHTML = card(`Pearson correlation (log2, ${L().toLowerCase()})`, hm + `<div class="plotnote">Colour scale ${lo.toFixed(2)} (white) to 1 (blue). Mean r within groups <b>${fmt(QS.mean(within), 3)}</b>, between groups <b>${fmt(QS.mean(between), 3)}</b>.</div>`, "", W + 2) +
+    card(`<span>${esc(sLabel(st.pair[0]))} vs ${esc(sLabel(st.pair[1]))}</span>`, `<div id="pairplot"></div>`, "log2 intensity of every feature measured in both samples; dashed line is y = x", W + 2);
+  const [a, b] = st.pair, xa = colOf(M, a, R), xb = colOf(M, b, R), pr = QS.pearson(xa, xb);
+  QC_.scatter($("#pairplot"), W, 380, xa, xb, { xl: "log2 " + sLabel(a), yl: "log2 " + sLabel(b), diag: true, color: () => "#257de0" });
+  $("#pairplot").insertAdjacentHTML("beforeend", `<div class="plotnote">r = <b>${pr.r.toFixed(4)}</b> over ${pr.n.toLocaleString()} ${L().toLowerCase()}</div>`);
+}
+function cvs(gcols) {   // per-feature CV% (linear) and mean log2, for features measured in >= 2 samples of the group
+  const M = C.M, R = C.R, xs = [], ys = [], ids = [];
+  for (const i of R) {
+    let s = 0, s2 = 0, n = 0, l = 0;
+    for (const j of gcols) { const v = M[i * m + j]; if (v === v) { const lin = 2 ** v; s += lin; s2 += lin * lin; l += v; n++; } }
+    if (n < 2) continue;
+    const mu = s / n, sd = Math.sqrt(Math.max(0, (s2 - n * mu * mu) / (n - 1)));
+    xs.push(l / n); ys.push(100 * sd / mu); ids.push(i);
+  }
+  return { xs: Float32Array.from(xs), ys: Float32Array.from(ys), ids };
+}
+function qcCV(box) {
+  const gs = groupsInPlay().filter(g => g.cols.length >= 2), W = plotW(box, .5) - 6;
+  if (!gs.length) { box.innerHTML = `<div class="empty">No group has two or more samples.</div>`; return; }
+  const res = gs.map(g => ({ g, ...cvs(g.cols) }));
+  res.forEach(r => { r.med = QS.median(r.ys); r.rm = QS.runningMedian(Array.from(r.xs), Array.from(r.ys)); r.u20 = r.ys.filter(y => y < 20).length; });
+  const xr = QC_.pad(Math.min(...res.map(r => QS.quantile(QS.sortNum(r.xs), .002))), Math.max(...res.map(r => QS.quantile(QS.sortNum(r.xs), .998))), .01);
+  box.innerHTML = card(`CV vs mean intensity (${L().toLowerCase()})`, `<div id="cvplot"></div><div class="keyrow">${res.map(r => `<span><i style="background:${r.g.color}"></i>${esc(r.g.name)} (running median)</span>`).join("")}</div>`, "", W + 2) +
+    card("CV per group", QC_.boxes(W, 320, res.map(r => { const b = QS.boxStats(r.ys); return { label: r.g.name, color: r.g.color, stats: b, tip: `<b>${esc(r.g.name)}</b> (${r.g.cols.length} samples)<br>median CV ${fmt(b.q2, 1)}%<br>${r.ys.length.toLocaleString()} features` }; }), "CV %", { mb: 40, hline: 20 }) +
+      `<table class="dm" style="margin:6px 10px"><tr><th>Group</th><th>Samples</th><th>Features</th><th>Median CV</th><th>CV &lt; 20%</th></tr>${res.map(r => `<tr><td class="l"><i class="swatch" style="background:${r.g.color}"></i>${esc(r.g.name)}</td><td>${r.g.cols.length}</td><td>${r.ys.length.toLocaleString()}</td><td><b>${fmt(r.med, 1)}%</b></td><td>${fmt(100 * r.u20 / r.ys.length, 0)}%</td></tr>`).join("")}</table>`,
+      "Dashed red line at 20% CV", W + 2);
+  const xs = new Float32Array(res.reduce((a, r) => a + r.xs.length, 0)), ys = new Float32Array(xs.length), cl = [];
+  let o = 0; res.forEach(r => { xs.set(r.xs, o); ys.set(r.ys, o); for (let k = 0; k < r.xs.length; k++) cl.push(r.g.color); o += r.xs.length; });
+  const ymax = Math.min(200, QS.quantile(QS.sortNum(ys), .99) * 1.1);
+  QC_.scatter($("#cvplot"), W, 340, xs, ys, { xl: "mean log2 intensity", yl: "CV %", xr, yr: [0, ymax], color: i => cl[i], alpha: Math.max(.05, Math.min(.5, 2000 / xs.length)),
+    lines: res.flatMap(r => [{ pts: r.rm.map(p => [p[0], p[1]]), color: "#000", width: 4 }, { pts: r.rm.map(p => [p[0], p[1]]), color: r.g.color, width: 2.2 }]) });
+}
+function qcPCA(box) {
+  const W = plotW(box, .5) - 6, cols = C.cols, pc = QS.pca(C.M, m, cols);
+  if (!pc) { box.innerHTML = `<div class="empty">PCA needs at least 3 samples and 3 features measured in all of them.</div>`; return; }
+  const nPC = pc.scores[0].length, cx = Math.min(st.pcx, nPC - 1), cy = Math.min(st.pcy, nPC - 1);
+  const xs = pc.scores.map(s => s[cx]), ys = pc.scores.map(s => s[cy]);
+  const [x0, x1] = QC_.pad(Math.min(...xs), Math.max(...xs), .15), [y0, y1] = QC_.pad(Math.min(...ys), Math.max(...ys), .15);
+  const mrg = { l: 56, r: 12, t: 10, b: 38 }, fr = QC_.frame(W, 380, mrg, x0, x1, y0, y1, `PC${cx + 1} (${fmt(pc.var[cx] * 100, 1)}%)`, `PC${cy + 1} (${fmt(pc.var[cy] * 100, 1)}%)`);
+  let b = fr.g;
+  groupsInPlay().forEach(g => {   // group hulls (lines between members) for readability
+    const pts = g.cols.map(j => cols.indexOf(j)).filter(k => k >= 0).map(k => [fr.X(xs[k]), fr.Y(ys[k])]);
+    if (pts.length >= 3) { const c = [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length]; pts.sort((p, q) => Math.atan2(p[1] - c[1], p[0] - c[0]) - Math.atan2(q[1] - c[1], q[0] - c[0]));
+      b += `<path d="M${pts.map(p => p.join(",")).join("L")}Z" fill="${g.color}" fill-opacity=".12" stroke="${g.color}" stroke-dasharray="3 2"/>`; }
+  });
+  cols.forEach((j, k) => b += `<circle cx="${fr.X(xs[k])}" cy="${fr.Y(ys[k])}" r="7" fill="${sColor(j)}" stroke="#000" data-tip="<b>${esc(sLabel(j))}</b> (${esc(sGroup(j).name)})<br>PC${cx + 1} ${fmt(xs[k], 1)}, PC${cy + 1} ${fmt(ys[k], 1)}"/><text x="${fr.X(xs[k]) + 9}" y="${fr.Y(ys[k]) + 4}" class="lab">${esc(sLabel(j))}</text>`);
+  const opt = c => Array.from({ length: nPC }, (_, i) => `<option value="${i}" ${i === c ? "selected" : ""}>PC${i + 1}</option>`).join("");
+  const scree = QC_.bars(W, 220, pc.var.slice(0, Math.min(cols.length, 8)).map((v, i) => ({ label: "PC" + (i + 1), color: i === cx || i === cy ? "#3d85c6" : "#9fc5e8", segs: [{ v: v * 100 }], tip: `PC${i + 1}: ${fmt(v * 100, 1)}% of the variance` })), "% variance", { mb: 40, label: (s, a) => fmt(a, 1) });
+  const load = pc.loadings(cx, 15);
+  box.innerHTML = card(`Scores <select id="pcx">${opt(cx)}</select> vs <select id="pcy">${opt(cy)}</select>`, QC_.svg(W, 380, b) + `<div class="plotnote">${pc.nfeat.toLocaleString()} ${L().toLowerCase()} measured in all ${cols.length} samples (log2, centred per feature; not scaled).</div>`, "", W + 2) +
+    card("Scree: variance explained", scree, "", W + 2) +
+    card(`Top loadings on PC${cx + 1}`, `<div class="pane-body" style="max-height:300px"><table class="grid"><tr><th>${L().replace(/s$/, "")}</th><th>Loading</th><th>Mean log2</th></tr>${load.map(([i, l]) => `<tr data-tip="${esc(featTip(st.level, i))}"><td>${esc(featName(st.level, i))}</td><td class="num">${fmt(l, 2)}</td><td class="num">${fmt(QS.mean(cols.map(j => C.M[i * m + j])), 1)}</td></tr>`).join("")}</table></div>`, "The features that move the samples most along this component", W + 2);
+  $("#pcx").onchange = e => { st.pcx = +e.target.value; render(); };
+  $("#pcy").onchange = e => { st.pcy = +e.target.value; render(); };
+}
+function qcMissing(box) {
+  const W = plotW(box, .5) - 6, M = C.M, R = C.R, cols = C.cols, k = cols.length;
+  const nmiss = new Array(k + 1).fill(0), means = [], mc = [];
+  for (const i of R) { let c = 0, s = 0, n = 0; for (const j of cols) { const v = M[i * m + j]; if (v === v) { s += v; n++; } else c++; } nmiss[c]++; if (n) { means.push(s / n); mc.push(c); } }
+  // % of missing values by intensity bin
+  const lo = QS.quantile(QS.sortNum(means), .005), hi = QS.quantile(QS.sortNum(means), .995), nb = 24, bm = new Array(nb).fill(0), bt = new Array(nb).fill(0);
+  means.forEach((x, t) => { const bI = Math.min(nb - 1, Math.max(0, Math.floor((x - lo) / (hi - lo) * nb))); bm[bI] += mc[t]; bt[bI] += k; });
+  const missLine = [{ name: "% missing", color: "#c0504d", pts: bm.map((v, i) => [lo + (i + .5) * (hi - lo) / nb, 100 * v / Math.max(1, bt[i])]), dots: true }];
+  // histogram: complete vs with missing
+  const dC = QS.density(means.filter((_, t) => mc[t] === 0), lo - 1, hi + 1), dM = QS.density(means.filter((_, t) => mc[t] > 0), lo - 1, hi + 1);
+  const nC = mc.filter(c => c === 0).length, nM = mc.length - nC;
+  // on/off per group pair
+  const gs = groupsInPlay().filter(g => !g.spqc);
+  let pairs = "";
+  for (let a = 0; a < gs.length; a++) for (let b = a + 1; b < gs.length; b++) {
+    let ab = 0, ba = 0;
+    for (const i of R) {
+      const fa = gs[a].cols.every(j => M[i * m + j] === M[i * m + j]), na = gs[a].cols.every(j => M[i * m + j] !== M[i * m + j]);
+      const fb = gs[b].cols.every(j => M[i * m + j] === M[i * m + j]), nb2 = gs[b].cols.every(j => M[i * m + j] !== M[i * m + j]);
+      if (fa && nb2) ab++; if (fb && na) ba++;
+    }
+    pairs += `<tr><td class="l">${esc(gs[a].name)} vs ${esc(gs[b].name)}</td><td>${ab}</td><td>${ba}</td></tr>`;
+  }
+  // missingness pattern image: features sorted by mean intensity (rows), samples (columns)
+  box.innerHTML = card("% missing by intensity", QC_.lines(W, 280, missLine, "mean log2 intensity (where measured)", "% of values missing", { yr: [0, Math.max(5, ...missLine[0].pts.map(p => p[1])) * 1.1] }), "If the line falls from left to right, values are missing because they are near the detection limit (MNAR): left-censored imputation fits.", W + 2) +
+    card("Intensity of complete vs incomplete features", QC_.lines(W, 280, [{ name: `measured in all (${nC.toLocaleString()})`, color: "#257de0", pts: dC }, { name: `some missing (${nM.toLocaleString()})`, color: "#c0504d", pts: dM }], "mean log2 intensity", "density") +
+      `<div class="keyrow"><span><i style="background:#257de0"></i>measured in all ${k}: ${nC.toLocaleString()}</span><span><i style="background:#c0504d"></i>with missing values: ${nM.toLocaleString()}</span></div>`, "", W + 2) +
+    card("Features by number of missing samples", QC_.bars(W, 240, nmiss.map((v, c) => ({ label: c + " missing", color: c ? "#c0504d" : "#257de0", segs: [{ v }], tip: `${v.toLocaleString()} ${L().toLowerCase()} missing in ${c} of ${k} samples` })), L().toLowerCase(), { mb: 60, label: (s, a) => a >= 1e4 ? (a / 1000).toFixed(1) + "k" : a, yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), "", W + 2) +
+    card("On/off features between groups", `<table class="dm" style="margin:8px 10px"><tr><th>Groups</th><th>in all of 1st, none of 2nd</th><th>in all of 2nd, none of 1st</th></tr>${pairs || "<tr><td colspan=3>needs two groups</td></tr>"}</table>` +
+      `<div class="plotnote">These ${L().toLowerCase()} have no value at all in one group, so their fold change depends entirely on how missing values are imputed. They are often the most interesting and the least certain results.</div>`, "", W + 2);
+}
+function qcSpike(box) {
+  const W = plotW(box, .5) - 6, M = C.mats.protein, cols = C.cols;
+  const sp = P.map((p, i) => [p, i]).filter(([p]) => p.flag === "spike" || p.flag === "constant");
+  if (!sp.length) { box.innerHTML = `<div class="empty">No casein or ADH spike-in proteins were found in this report.</div>`; return; }
+  const lvls = [...new Set(cols.map(j => S[j].spike).filter(x => x != null))].sort((a, b) => a - b);
+  let out = "", rows = "";
+  sp.forEach(([p, i]) => {
+    const vals = cols.map(j => M[i * m + j]);
+    const series = cols.map((j, k) => ({ label: sLabel(j), color: sColor(j), segs: [{ v: vals[k] === vals[k] ? 2 ** vals[k] : 0 }], tip: `<b>${esc(sLabel(j))}</b><br>spike level ${S[j].spike ?? "-"}<br>intensity ${vals[k] === vals[k] ? fmt(2 ** vals[k], 0) : "missing"}` }));
+    const byL = lvls.map(lv => QS.mean(cols.filter(j => S[j].spike === lv).map(j => M[i * m + j] === M[i * m + j] ? 2 ** M[i * m + j] : NaN)));
+    const ref = byL[0], meas = byL.map(x => x / ref);
+    const lin = cols.map(j => M[i * m + j] === M[i * m + j] ? 2 ** M[i * m + j] : NaN), cv = 100 * QS.sd(lin) / QS.mean(lin);
+    const kind = p.flag === "spike" ? "casein (by level)" : "ADH (constant)";
+    out += card(`${esc(p.n || p.acc)} <span class="badge">${kind}</span>`, QC_.bars(W, 230, series, "intensity", { mb: 60, yfmt: t => t >= 1e6 ? t / 1e6 + "M" : t >= 1e3 ? t / 1e3 + "k" : t }) +
+      `<div class="plotnote">${p.flag === "spike" ? lvls.map((lv, k) => `level ${lv}: measured <b>${fmt(meas[k], 2)}×</b> (expected ${fmt(lv / lvls[0], 2)}×)`).join(" · ") : `CV across samples <b>${fmt(cv, 1)}%</b> (expected constant)`}</div>`, esc(p.desc), W + 2);
+    const okS = p.flag === "spike" ? lvls.every((lv, k) => Math.abs(Math.log2(meas[k] / (lv / lvls[0]))) < Math.log2(1.5)) : cv < 20;
+    // per-sample outliers: more than 2x away from the median of its spike level
+    const odd = p.flag === "spike" ? cols.filter((j, k) => { const md = QS.median(cols.map((x, t) => S[x].spike === S[j].spike ? lin[t] : NaN));
+      return lin[k] === lin[k] && Math.abs(Math.log2(lin[k] / md)) > 1; }).map(sLabel) : [];
+    rows += `<tr><td class="l">${esc(p.n)}</td><td>${kind}</td>${p.flag === "spike" ? lvls.map((lv, k) => `<td>${fmt(meas[k], 2)} / ${fmt(lv / lvls[0], 2)}</td>`).join("") : lvls.map(() => "<td>-</td>").join("")}<td>${fmt(cv, 1)}%</td>
+      <td class="l">${okS ? "<span class='ok'>✔ matches the design</span>" : "<span class='bad'>✖ does not match</span>"}${odd.length ? ` · far from its level: <b>${odd.map(esc).join(", ")}</b>` : ""}</td></tr>`;
+  });
+  box.innerHTML = card("Spike-in summary (raw protein sums, before normalization)", `<table class="dm" style="margin:8px 10px"><tr><th>Protein</th><th>Kind</th>${lvls.map(lv => `<th>level ${lv}: measured / expected</th>`).join("")}<th>CV all samples</th><th>Check</th></tr>${rows}</table>`, "Ratios are relative to the lowest spike level", plotW(box, 1) - 4) + out;
+}
+function qcRT(box) {
+  const W = plotW(box, .5) - 6, cols = C.cols, dev = cols.map(() => []);
+  const step = Math.max(1, Math.floor(N / 30000));
+  for (let i = 0; i < N; i += step) {
+    const r = []; for (const j of cols) { const t = RT16[i * m + j]; if (t && C.valid[i * m + j]) r.push(t / 100); else r.push(NaN); }
+    const md = QS.median(r); if (md !== md) continue;
+    cols.forEach((j, k) => { if (r[k] === r[k]) dev[k].push([md, r[k] - md]); });
+  }
+  const series = cols.map((j, k) => { const b = QS.boxStats(dev[k].map(p => p[1])); return { label: sLabel(j), color: sColor(j), stats: b, tip: b ? `<b>${esc(sLabel(j))}</b><br>median shift ${fmt(b.q2 * 60, 1)} s<br>IQR ${fmt((b.q3 - b.q1) * 60, 1)} s` : "" }; });
+  const ls = cols.map((j, k) => ({ name: sLabel(j), color: sColor(j), pts: QS.runningMedian(dev[k].map(p => p[0]), dev[k].map(p => p[1] * 60), 30).map(p => [p[0], p[1]]) }));
+  box.innerHTML = card("Retention-time deviation from the median (minutes)", QC_.boxes(W, 300, series, "Δ RT (min)", { hline: 0 }), "Apex RT of each precursor minus its median apex RT over the samples", W + 2) +
+    card("Deviation along the gradient (running median, seconds)", QC_.lines(W, 300, ls, "median RT (min)", "Δ RT (s)"), "One line per sample: drift that changes along the run shows up as a slope", W + 2);
+}
+
+/* ---------- not built yet: Process, Compare, Publish ---------- */
+function soon(id, title, html) { $("#" + id).innerHTML = `<div class="pane grow"><div class="soonbox"><h2>${title}</h2>${html}</div></div>`; }
+/* ---------- Process: the chain (filter, normalize, impute, roll up, statistics), computed in a worker ---------- */
+const NORM_RX = { exclude: /trypsin, org=(sus scrofa|bos taurus)|keratin, type [^,]*, org=homo sapiens|(alpha-s1|alpha-s2|beta)-casein, org=bos taurus/i,
+  old: /trypsin|keratin|casein/i };
+const SUBSETS = { exclude: "All but added material (trypsin, human keratin, casein)", old: "All but trypsin|keratin|casein (old app rule)", adh: "Yeast ADH only (P00330)", all: "All precursors" };
+const NORMS = { sltmm: "SL + TMM (lab default)", sl: "SL (total intensity)", tmm: "TMM", median: "Median", medianratio: "Median ratio", loess: "Loess (intensity)",
+  rt: "Retention time", rt_loess: "RT + loess", rlr: "Robust linear regression", quantile: "Quantile", vsn: "VSN (variance stabilizing)", none: "None" };
+const IMPS = { limpa: "None: limpa detection model (DPC)", perseus: "Perseus (down-shifted normal)", duke: "Duke + bottom-X (lab default)", bottomx: "Bottom-X only", minprob: "MinProb", qrilc: "QRILC", none: "None (keep missing)" };
+const ROLLS = { limpa: "DPC-Quant (limpa)", sum: "Sum of precursors", maxlfq: "MaxLFQ", topn: "Top-N mean", medpolish: "Median polish" };
+const TESTS = { dpcde: "dpcDE: limma + precision weights (limpa)", moderated: "Moderated t (limma)", welch: "Welch t-test (DPDP)" };
+const R_ONLY = { "norm.method": ["vsn"], "impute.method": ["limpa"], "rollup.method": ["limpa"], "stats.test": ["dpcde"] };
+const ENGINE_NAME = ENGINE ? `R ${ENGINE.r} engine (limma ${ENGINE.packages.limma}, limpa ${ENGINE.packages.limpa})` : "in the browser (offline: no vsn, no limpa)";
+/* limpa is one chain: no imputation, DPC-Quant rollup, dpcDE test. Choosing it in one step sets the others; leaving it resets them. */
+function coupleLimpa(P, step) {
+  const on = step === "impute" ? P.impute.method === "limpa" : step === "rollup" ? P.rollup.method === "limpa" : null;
+  if (on === true) { P.impute.method = "limpa"; P.rollup.method = "limpa"; P.stats.test = "dpcde"; }
+  else if (on === false) { if (step === "impute" && P.rollup.method === "limpa") P.rollup.method = "sum"; if (step === "rollup" && P.impute.method === "limpa") P.impute.method = "perseus"; if (P.stats.test === "dpcde") P.stats.test = "moderated"; }
+  if (P.stats.test === "dpcde" && P.rollup.method !== "limpa") P.stats.test = "moderated";
+  return P;
+}
+function defaultProc() {
+  const gs = st.design.groups.filter(g => !g.spqc && st.design.samples.some(s => s.group === g.name && s.include));
+  return { filter: { noise: "none", noiseValue: 1, minAll: 2, groupPct: 50, misaligned: true, misCut: 50, misSD: 0.5, cv: false, cvGroup: (st.design.groups.find(g => g.spqc) || {}).name || "", cvMax: 50,
+             quality: false, qualMin: 300, qualIntensity: 500, qualSD: 50, spqcRatio: false, spqcAcc: 50, spqcIntensity: 500, dropContam: false },
+    norm: { method: "sltmm", subset: "exclude", tmmFrom: "measured" }, impute: { method: ENGINE ? "limpa" : "perseus", missCut: 50, bottomX: 2, shift: 1.8, width: 0.3 },
+    rollup: { method: ENGINE ? "limpa" : "sum", topn: 3, maxlfqScale: false },
+    stats: { num: gs[1]?.name || "", den: gs[0]?.name || "", test: ENGINE ? "dpcde" : "welch", fc: 1.5, p: 0.05, adj: false, mf: 0.6 } };
+}
+st.proc = st.proc || defaultProc(); st.procStep = st.procStep || "filter";
+if (!ENGINE) { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(st.proc[a][b])) st.proc[a][b] = defaultProc()[a][b]; } coupleLimpa(st.proc, "impute"); }
+const PROC = { w: null, bench: null, id: 0, latest: 0, version: 0, res: null, pin: null, busy: false, benchRes: {}, benchBusy: null };
+let RTMED = null;
+function rtMedian() {
+  if (RTMED) return RTMED; RTMED = new Float64Array(N);
+  for (let i = 0; i < N; i++) { const r = []; for (let j = 0; j < m; j++) { const t = RT16[i * m + j]; if (t) r.push(t / 100); } RTMED[i] = r.length ? QS.median(r) : NaN; }
+  return RTMED;
+}
+function procInput() {
+  const cols = C.inc, k = cols.length, Qv = new Float32Array(N * k);
+  for (let i = 0; i < N; i++) for (let a = 0; a < k; a++) { const x = i * m + cols[a]; Qv[i * k + a] = C.valid[x] ? Q[x] : NaN; }
+  const groups = st.design.groups.map(g => ({ name: g.name, spqc: !!g.spqc, cols: cols.map((j, a) => st.design.samples[j].group === g.name ? a : -1).filter(a => a >= 0) })).filter(g => g.cols.length);
+  const sub = rx => Uint8Array.from(PR.p, pi => rx.test(`${P[pi].desc}, org=${P[pi].org}`) ? 0 : 1);
+  const normSubsets = { exclude: sub(NORM_RX.exclude), old: Uint8Array.from(PR.p, pi => NORM_RX.old.test(P[pi].desc) ? 0 : 1), adh: Uint8Array.from(PR.p, pi => P[pi].acc === "P00330" ? 1 : 0) };
+  let h = 2166136261; for (const ch of KEY + PROC.sig) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;   // same data and design = same id, so a reload reuses the engine's cache
+  return { Q: Qv, n: N, m: k, groups, prot: Int32Array.from(PR.p), nProt: P.length, rt: rtMedian(), normSubsets, contam: Uint8Array.from(PR.p, pi => P[pi].flag === "contaminant" ? 1 : 0), version: ++PROC.version, cols, id: `${h.toString(36)}-${N}x${k}` };
+}
+function newWorker(onmsg) {
+  try { const w = new Worker(URL.createObjectURL(new Blob([$("#qn-worker").textContent], { type: "text/javascript" }))); w.onmessage = onmsg; return w; }
+  catch (e) { return null; }
+}
+let INPUT = null;
+function procInit() {   // (re)send the input: on load, and when samples, groups or the q cutoff change
+  INPUT = procInput();
+  const send = w => w && w.postMessage({ type: "init", input: INPUT });
+  if (!PROC.w) PROC.w = ENGINE ? QW.serverWorker(onResult) : newWorker(onResult); if (!PROC.bench) PROC.bench = ENGINE ? QW.serverWorker(onBench) : newWorker(onBench);
+  send(PROC.w); send(PROC.bench); PROC.benchRes = {};
+  const gn = INPUT.groups.filter(g => !g.spqc).map(g => g.name);   // keep the comparison valid
+  if (!gn.includes(st.proc.stats.num) || !gn.includes(st.proc.stats.den) || st.proc.stats.num === st.proc.stats.den) { st.proc.stats.num = gn[1] || ""; st.proc.stats.den = gn[0] || ""; }
+  if (!INPUT.groups.some(g => g.name === st.proc.filter.cvGroup)) st.proc.filter.cvGroup = (INPUT.groups.find(g => g.spqc) || {}).name || "";
+  procRun(); if (PROC.pin) procRun(PROC.pin.params, "A");
+}
+let runTimer = null;
+function procRun(params = st.proc, tag = "cur") {
+  const id = ++PROC.id; if (tag === "cur") PROC.latest = id;
+  const msg = { type: "run", id, tag, params: JSON.parse(JSON.stringify(params)) };
+  if (PROC.w) { if (tag === "cur") { clearTimeout(runTimer); PROC.busy = true; procStatus(); runTimer = setTimeout(() => PROC.w.postMessage(msg), 80); } else PROC.w.postMessage(msg); }
+  else setTimeout(() => onResult({ data: { type: "result", id, tag, res: QP.run(INPUT, msg.params) } }), 0);   // no worker (old browser): same code on the page
+}
+function onResult(e) {
+  const d = e.data;
+  if (d.type === "error") { PROC.busy = false; $("#statusbar").textContent = "Processing error: " + d.message.split("\n")[0]; console.error(d.message); return; }
+  const r = d.res; r.metrics = metricsOf(r); r.params = JSON.parse(JSON.stringify(d.tag === "A" ? (PROC.pin?.params || st.proc) : st.proc));
+  if (d.tag === "A") { if (PROC.pin) PROC.pin.res = r; }
+  else { if (d.id !== PROC.latest) return; PROC.res = r; PROC.busy = false; }
+  if (st.stage === "proc" && d.tag !== "A") recalc();
+  if (st.view === "process" || (st.view === "qc" && st.stage === "proc")) render(); else dashboard();
+}
+function procStatus() { const el = $("#procbusy"); if (el) el.style.visibility = PROC.busy ? "visible" : "hidden"; }
+/* summary numbers of one chain result: the downstream-effect strip */
+function metricsOf(r) {
+  const k = INPUT.m, gs = INPUT.groups, M = r.prot.M, nr = r.prot.rows.length;
+  const cvMed = g => { const v = []; for (let i = 0; i < nr; i++) { let s = 0, s2 = 0, c = 0; for (const j of g.cols) { const x = M[i * k + j]; if (x === x) { const l = 2 ** x; s += l; s2 += l * l; c++; } }
+    if (c >= 2) { const mu = s / c; v.push(100 * Math.sqrt(Math.max(0, (s2 - c * mu * mu) / (c - 1))) / mu); } } return QS.median(v); };
+  let impN = 0, tot = 0; for (let x = 0; x < r.imp.length; x++) { impN += r.imp[x]; tot++; }
+  let missN = 0; for (let x = 0; x < r.Li.length; x++) if (r.Li[x] !== r.Li[x]) missN++;
+  // group separation: mean silhouette of the non-QC samples on proteins measured in all of them
+  const sc = gs.filter(g => !g.spqc).flatMap(g => g.cols.map(j => [j, g.name])), rows = [];
+  for (let i = 0; i < nr; i++) if (sc.every(([j]) => M[i * k + j] === M[i * k + j])) rows.push(i);
+  const dist = (a, b) => { let s = 0; for (const i of rows) s += (M[i * k + a] - M[i * k + b]) ** 2; return Math.sqrt(s / rows.length); };
+  let sil = NaN;
+  if (rows.length > 10 && new Set(sc.map(x => x[1])).size >= 2) {
+    const vals = sc.map(([a, ga]) => { const byG = {}; sc.forEach(([b, gb]) => { if (b !== a) (byG[gb] = byG[gb] || []).push(dist(a, b)); });
+      const own = byG[ga] ? QS.mean(byG[ga]) : 0, other = Math.min(...Object.entries(byG).filter(([g]) => g !== ga).map(([, v]) => QS.mean(v))); return (other - own) / Math.max(own, other); });
+    sil = QS.mean(vals);
+  }
+  // spike-ins on the final protein table
+  const pos = new Map(); Array.from(r.prot.rows).forEach((p, i) => pos.set(p, i));
+  const spk = INPUT.cols.map(j => S[j].spike), lv = [...new Set(spk.filter(x => x != null))].sort((a, b) => a - b);
+  const casein = P.map((p, i) => p.flag === "spike" ? i : -1).filter(i => i >= 0 && pos.has(i)), adh = P.findIndex(p => p.acc === "P00330");
+  let spikeErr = NaN;
+  if (casein.length && lv.length >= 2) {
+    const errs = casein.map(pi => { const i = pos.get(pi), byL = lv.map(l => QS.mean(INPUT.cols.map((_, a) => spk[a] === l ? 2 ** M[i * k + a] : NaN))); return Math.abs(Math.log2((byL[byL.length - 1] / byL[0]) / (lv[lv.length - 1] / lv[0]))); });
+    spikeErr = QS.median(errs);
+  }
+  let adhCV = NaN; if (adh >= 0 && pos.has(adh)) { const i = pos.get(adh), v = INPUT.cols.map((_, a) => 2 ** M[i * k + a]).filter(x => x === x); adhCV = 100 * QS.sd(v) / QS.mean(v); }
+  const s = r.stats;
+  return { prec: r.keep.length, prot: nr, cv: Object.fromEntries(gs.map(g => [g.name, cvMed(g)])), imputed: 100 * impN / tot, missing: 100 * missN / tot,
+    up: s ? s.up : NaN, down: s ? s.down : NaN, sigBH: s ? s.upA + s.downA : NaN, tested: s ? s.tested : NaN, sil, spikeErr, adhCV, comp: s ? `${s.num} v ${s.den}` : "" };
+}
+const METRICS = [
+  ["prec", "Precursors kept", x => x.toLocaleString(), 0, "After all filters"],
+  ["prot", "Protein groups", x => x.toLocaleString(), 0, "Protein groups with at least one precursor left"],
+  ["cv", "Median CV per group", null, -1, "Median protein CV (linear intensities) within each group: lower is more precise. SPQC = technical precision"],
+  ["missing", "Values still missing", x => fmt(x, 1) + "%", 0, "Precursor values left empty after imputation"],
+  ["imputed", "Values imputed", x => fmt(x, 1) + "%", 0, "Precursor values filled in by imputation"],
+  ["updown", "Up / Down (raw p)", null, 0, "Proteins called Up or Down with the current p and fold-change cutoffs, on raw p-values, after the missing-factor filter (the DPDP rule)"],
+  ["sigBH", "Significant after BH", x => x.toLocaleString(), 1, "Proteins with BH-adjusted p at or below the cutoff and the fold change cutoff"],
+  ["sil", "Group separation", x => fmt(x, 2), 1, "Mean silhouette of the samples (proteins measured in all of them): 1 = groups far apart, 0 = mixed, below 0 = closer to another group"],
+  ["spikeErr", "Casein ratio error", x => x === x ? fmt(x, 2) + " log2" : "–", -1, "Median |log2(measured / expected)| of the casein spike between its highest and lowest design level"],
+  ["adhCV", "ADH CV (constant spike)", x => x === x ? fmt(x, 1) + "%" : "–", -1, "CV of yeast ADH across all samples; it is added at a constant amount"],
+];
+function metricCell(r, key) {
+  if (!r) return "<td></td>"; const x = r.metrics;
+  if (key === "cv") return `<td>${Object.entries(x.cv).map(([g, v]) => `<span style="color:${grp(g).color}">${esc(g)}</span> ${fmt(v, 1)}%`).join(" · ")}</td>`;
+  if (key === "updown") return `<td>${x.up} / ${x.down} <span class="ev">(${esc(x.comp)})</span></td>`;
+  const mt = METRICS.find(m => m[0] === key); return `<td>${mt[2](x[key])}</td>`;
+}
+function deltaCell(a, b, key, better) {
+  if (!a || !b) return "<td></td>";
+  const dv = (x, y) => { const d = y - x; if (!(d === d) || Math.abs(d) < 1e-9) return `<span class="ev">same</span>`; const good = better === 0 ? null : (d < 0) === (better < 0);
+    return `<span class="${good == null ? "" : good ? "ok" : "bad"}">${d > 0 ? "+" : ""}${Number.isInteger(d) ? d.toLocaleString() : fmt(d, Math.abs(d) < .1 ? 3 : 1)}</span>`; };
+  if (key === "cv") return `<td>${Object.keys(b.metrics.cv).map(g => dv(a.metrics.cv[g], b.metrics.cv[g])).join(" · ")}</td>`;
+  if (key === "updown") return `<td>${dv(a.metrics.up, b.metrics.up)} / ${dv(a.metrics.down, b.metrics.down)}</td>`;
+  return `<td>${dv(a.metrics[key], b.metrics[key])}</td>`;
+}
+function diffParams(a, b) {   // what differs between A and the current settings, in words
+  const out = []; for (const s of ["filter", "norm", "impute", "rollup", "stats"]) for (const k in b[s]) if (JSON.stringify(a[s][k]) !== JSON.stringify(b[s][k])) out.push(`${s}.${k}: ${a[s][k]} → ${b[s][k]}`);
+  return out;
+}
+/* step cards */
+const opt = (o, v) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k == v ? "selected" : ""}>${esc(l)}</option>`).join("");
+const num = (path, v, step = 1, w = 54) => `<input type="number" data-p="${path}" value="${v}" step="${step}" style="width:${w}px">`;
+const chk = (path, v) => `<input type="checkbox" data-p="${path}" ${v ? "checked" : ""}>`;
+const sel = (path, o, v) => `<select data-p="${path}">${Object.entries(o).map(([k, l]) => { const off = !ENGINE && (R_ONLY[path] || []).includes(k);
+  return `<option value="${k}" ${k == v ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}${off ? " (needs the R engine)" : ""}</option>`; }).join("")}</select>`;
+function recommend(step) {
+  const p = st.proc, r = PROC.res, rec = { };
+  if (step === "filter") return { text: `Lab defaults: measured in ≥ 2 samples, ≥ 50% of one group, misaligned filter on (target dataset). In the triple-spike benchmark the misaligned filter was a small gain; the app's precursor-quality filter was harmful, so it stays off.`, ok: p.filter.minAll === 2 && p.filter.groupPct === 50 && p.filter.misaligned && !p.filter.quality };
+  if (step === "norm") {
+    const b = PROC.benchRes.norm, spqc = INPUT?.groups.find(g => g.spqc)?.name;
+    let best = null; if (b && spqc) { const ok = Object.entries(b).filter(([k, x]) => x.metrics && k !== "none"); ok.sort((x, y) => x[1].metrics.cv[spqc] - y[1].metrics.cv[spqc]); best = ok[0]; }
+    const ls = loadingSpread();
+    let t = `Total intensity per sample ranges ${fmt(ls.lo * 100, 0)}–${fmt(ls.hi * 100, 0)}% of the median, so normalization is needed. SL + TMM is the lab default; in the benchmarks TMM, median ratio and SL + TMM agree, and RT + loess was a small, consistent gain.`;
+    if (best) { const cur = b[p.norm.method]?.metrics.cv[spqc]; t += ` On this dataset the lowest SPQC CV is <b>${esc(NORMS[best[0]])}</b> (${fmt(best[1].metrics.cv[spqc], 1)}%)` + (cur != null ? `; the current choice gives ${fmt(cur, 1)}%.` : "."); }
+    else t += ` Run <b>Compare all methods</b> to see every method on this dataset.`;
+    return { text: t, ok: p.norm.method === "sltmm" || (best && best[0] === p.norm.method) };
+  }
+  const bench = `In the triple-spike benchmark the observed false call rate (mean / worst comparison) was 3.1 / 5.1% with limpa, 3.7 / 9.0% with Perseus and 8.3 / 22.5% with Duke + bottom-X (the most true calls, but inflated false ones).`;
+  if (step === "impute") return ENGINE ? { text: `limpa: no imputation. ${bench} Perseus (down-shift 1.8 SD, width 0.3 SD) is the best imputation if you want filled-in values.` + (r && p.impute.method !== "limpa" ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "limpa" }
+    : { text: `Perseus (down-shift 1.8 SD, width 0.3 SD). ${bench} limpa needs the R engine: open this file with <code>python3 -m quantview serve</code>.` + (r ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "perseus" };
+  if (step === "rollup") return ENGINE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (lab default; on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
+    : { text: `Sum of the precursors (lab default). On 11488 it gave slightly lower CVs than MaxLFQ; MaxLFQ is the better choice when samples differ a lot in which precursors they measure.`, ok: p.rollup.method === "sum" };
+  const cut = `fold change ≥ 1.5, p ≤ 0.05 on raw p, missing factor ≥ 0.6 (the DPDP rule); the BH-adjusted count is shown alongside`;
+  if (step === "stats") return ENGINE && p.rollup.method === "limpa" ? { text: `dpcDE: limma's moderated t with precision weights from the DPC-Quant standard errors; ${cut}. In the triple-spike benchmark the weights carried most of limpa's benefit (false call rate 3.1 / 5.1% with dpcDE, 4.2 / 8.3% with plain limma on the same values).`, ok: p.stats.test === "dpcde" && p.stats.fc === 1.5 && p.stats.p === 0.05 }
+    : { text: `Welch t-test, ${cut}. With 3 replicates the moderated t (limma) borrows variance across proteins and is usually more powerful.`, ok: p.stats.test === "welch" && p.stats.fc === 1.5 && p.stats.p === 0.05 };
+  return rec;
+}
+function stepCard(step, title, summary, body) {
+  const rc = recommend(step), on = st.procStep === step;
+  return `<div class="pcard ${on ? "on" : ""}" data-step="${step}"><div class="pcard-h" data-step="${step}"><span class="ic ${rc.ok ? "ok" : "warn"}" title="${rc.ok ? "recommended settings" : "differs from the recommendation"}">${rc.ok ? "✔" : "▲"}</span><b>${title}</b><span class="ev">${summary}</span></div>
+    ${on ? `<div class="pcard-b">${body}<div class="yellowbox small"><b>Recommended.</b> ${rc.text}</div></div>` : ""}</div>`;
+}
+function renderProcess() {
+  const v = $("#view-process"), p = st.proc, r = PROC.res, A = PROC.pin?.res;
+  if (!INPUT) { procInit(); }
+  const gsel = Object.fromEntries((INPUT?.groups || []).filter(g => !g.spqc).map(g => [g.name, g.name]));
+  const cards = [
+    stepCard("filter", "1. Filter", r ? `${r.keep.length.toLocaleString()} precursors kept` : "", `
+      <div class="fgrid"><label>Noise</label><span>${sel("filter.noise", { none: "None", fixed: "Fixed", dynamic: "Dynamic (inflection)" }, p.filter.noise)} ${p.filter.noise === "fixed" ? num("filter.noiseValue", p.filter.noiseValue, 100, 70) : ""}${r && r.noiseAuto ? ` <span class="ev">inflection ${fmt(r.noiseAuto, 1)}</span>` : ""}</span>
+      <label>Measured in ≥</label><span>${num("filter.minAll", p.filter.minAll)} samples</span>
+      <label>≥ % of one group</label><span>${num("filter.groupPct", p.filter.groupPct, 5)} %</span>
+      <label>Misaligned</label><span>${chk("filter.misaligned", p.filter.misaligned)} group &gt; ${num("filter.misCut", p.filter.misCut, 1, 44)}% missing, mean ≥ mean + ${num("filter.misSD", p.filter.misSD, .1, 44)} SD${r && r.misCut ? ` <span class="ev">(${r.misCut.toLocaleString()})</span>` : ""}</span>
+      <label>Group CV</label><span>${chk("filter.cv", p.filter.cv)} ${sel("filter.cvGroup", Object.fromEntries((INPUT?.groups || []).map(g => [g.name, g.name])), p.filter.cvGroup)} CV &lt; ${num("filter.cvMax", p.filter.cvMax, 5)} %</span>
+      <label>Precursor quality</label><span>${chk("filter.quality", p.filter.quality)} share of its protein CV &gt; ${num("filter.qualSD", p.filter.qualSD, 5)} % (app method)</span>
+      <label>SPQC ratio</label><span>${chk("filter.spqcRatio", p.filter.spqcRatio)} SPQC within ±${num("filter.spqcAcc", p.filter.spqcAcc, 5)} % of the samples</span>
+      <label>Contaminants</label><span>${chk("filter.dropContam", p.filter.dropContam)} remove (lab rule: flag, keep)</span></div>`),
+    stepCard("norm", "2. Normalize", esc(NORMS[p.norm.method]), `
+      <div class="fgrid"><label>Method</label><span>${sel("norm.method", NORMS, p.norm.method)}</span>
+      <label>Factors from</label><span>${sel("norm.subset", SUBSETS, p.norm.subset)}</span>
+      ${p.norm.method === "sltmm" ? `<label>TMM factors</label><span>${sel("norm.tmmFrom", { measured: "measured values (pipeline)", imputed: "imputed table (app)" }, p.norm.tmmFrom)}</span>` : ""}</div>
+      <button class="btn" data-act="bench:norm">Compare all methods</button> <span class="ev">${PROC.benchBusy === "norm" ? "running…" : ""}</span>`),
+    stepCard("impute", "3. Impute", esc(IMPS[p.impute.method]), `
+      <div class="fgrid"><label>Method</label><span>${sel("impute.method", IMPS, p.impute.method)}</span>
+      ${p.impute.method === "perseus" ? `<label>Down-shift / width</label><span>${num("impute.shift", p.impute.shift, .1, 50)} SD, ${num("impute.width", p.impute.width, .05, 50)} SD</span>` : ""}
+      ${p.impute.method === "duke" ? `<label>Duke: group missing ≤</label><span>${num("impute.missCut", p.impute.missCut, 5)} % (rest: bottom-X)</span>` : ""}
+      ${p.impute.method === "duke" || p.impute.method === "bottomx" ? `<label>Bottom-X</label><span>lowest ${num("impute.bottomX", p.impute.bottomX)} % of intensities</span>` : ""}
+      ${p.impute.method === "qrilc" && !ENGINE ? `<label></label><span class="ev">Offline: draws by inversion of the fitted truncated normal; R's QRILC (the engine) uses a Gibbs sampler, so single values differ.</span>` : ""}
+      ${p.impute.method === "limpa" ? `<label></label><span class="ev">Nothing is filled in. limpa fits a detection probability curve (how likely a precursor is seen at a given intensity) and uses it in the rollup and the test. Sets the rollup to DPC-Quant and the test to dpcDE.</span>` : ""}</div>
+      <button class="btn" data-act="bench:impute">Compare all methods</button> <span class="ev">${PROC.benchBusy === "impute" ? "running…" : ""}</span>`),
+    stepCard("rollup", "4. Roll up to proteins", esc(ROLLS[p.rollup.method]), `
+      <div class="fgrid"><label>Method</label><span>${sel("rollup.method", ROLLS, p.rollup.method)}</span>
+      ${p.rollup.method === "topn" ? `<label>N</label><span>${num("rollup.topn", p.rollup.topn)}</span>` : ""}
+      ${p.rollup.method === "maxlfq" ? `<label>Scale</label><span>${chk("rollup.maxlfqScale", p.rollup.maxlfqScale)} to the summed intensity</span>` : ""}</div>
+      <button class="btn" data-act="bench:rollup">Compare all methods</button> <span class="ev">${PROC.benchBusy === "rollup" ? "running…" : ""}</span>`),
+    stepCard("stats", "5. Statistics (preview)", r?.stats ? `${r.stats.up} up · ${r.stats.down} down` : "", `
+      <div class="fgrid"><label>Comparison</label><span>${sel("stats.num", gsel, p.stats.num)} v ${sel("stats.den", gsel, p.stats.den)}</span>
+      <label>Test</label><span>${sel("stats.test", p.rollup.method === "limpa" ? TESTS : { moderated: TESTS.moderated, welch: TESTS.welch }, p.stats.test)}</span>
+      <label>Fold change ≥</label><span>${num("stats.fc", p.stats.fc, .1)}</span><label>p ≤</label><span>${num("stats.p", p.stats.p, .01)} ${chk("stats.adj", p.stats.adj)} BH-adjusted</span>
+      <label>Missing factor ≥</label><span>${num("stats.mf", p.stats.mf, .1)}</span></div>`),
+  ].join("");
+  let strip = `<table class="approve strip"><tr><th>Effect on the final results</th>${A ? `<th>A (pinned)</th>` : ""}<th>Current${PROC.busy ? ` <span id="procbusy">computing…${p.rollup.method === "limpa" ? " (DPC-Quant takes about 15 s; then later steps are instant)" : ""}</span>` : ""}</th>${A ? "<th>Change A → current</th>" : ""}</tr>`;
+  METRICS.forEach(([k, l, , better, tipx]) => strip += `<tr><td data-tip="${esc(tipx)}">${l}</td>${A ? metricCell(A, k) : ""}${metricCell(r, k)}${A ? deltaCell(A, r, k, better) : ""}</tr>`);
+  strip += `</table>`;
+  const diffs = A && PROC.pin.params ? diffParams(PROC.pin.params, p) : [];
+  v.innerHTML = `<div class="split-h grow">
+    <div class="pane" style="width:440px"><div class="pane-title">Processing steps <span class="ev">click a step for its settings and plots</span>
+      <button class="btn" data-act="proc-reset" style="margin-left:auto">Recommended settings</button></div><div class="pane-body pcards">${cards}</div></div>
+    <div class="split-v grow">
+      <div class="pane"><div class="pane-title">Downstream effect ${A ? `<span class="badge">A = pinned version</span>` : ""}
+        <button class="btn" data-act="pin">${A ? "Pin current as A again" : "Pin current as A"}</button>${A ? `<button class="btn" data-act="restoreA">Go back to A</button><button class="btn" data-act="unpin">Clear A</button>` : ""}
+        <span class="ev">Pin a version, change any setting, and compare both here and in the plots.</span></div>
+        <div class="pane-body" style="padding:2px 8px;max-height:330px">${strip}${diffs.length ? `<div class="plotnote">A differs from the current settings in: <b>${diffs.map(esc).join("; ")}</b></div>` : ""}</div></div>
+      <div class="pane grow"><div class="pane-title" id="procplots-title"></div><div class="tabbody"><div class="plots" id="procplots"></div></div></div>
+    </div></div>`;
+  $$("[data-p]", v).forEach(el => el.onchange = () => {
+    const [s, k] = el.dataset.p.split("."), val = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
+    st.proc[s][k] = val; if (k === "method") coupleLimpa(st.proc, s); persist(); procRun(); render();
+  });
+  $$(".pcard-h", v).forEach(el => el.onclick = () => { st.procStep = el.dataset.step; render(); });
+  if (r) procPlots($("#procplots"), r, A); else $("#procplots").innerHTML = `<div class="empty">Computing the chain…</div>`;
+}
+/* plots for the selected step; with A pinned, A's version sits next to the current one */
+function procPlots(box, r, A) {
+  const k = INPUT.m, cols = INPUT.cols, lab = a => sLabel(cols[a]), col = a => sColor(cols[a]);
+  const W = Math.max(380, Math.floor(((box.closest(".tabbody") || box).clientWidth - 46) / 2));
+  const titles = { filter: "Filter: rows left after each step, intensities and the cutoffs", norm: "Normalize: before and after", impute: "Impute: measured and imputed values", rollup: "Roll up: protein-level precision", stats: "Statistics: the comparison" };
+  $("#procplots-title").textContent = titles[st.procStep];
+  const boxesOf = (Mx, rows) => Array.from({ length: k }, (_, a) => { const v = []; for (let i = 0; i < rows; i++) { const x = Mx[i * k + a]; if (x === x) v.push(x); } const b = QS.boxStats(v);
+    return { label: lab(a), color: col(a), stats: b, tip: b ? `<b>${esc(lab(a))}</b><br>median ${fmt(b.q2)}<br>n = ${b.n.toLocaleString()}` : "" }; });
+  const tag = (x, t) => `${t}${A ? ` <span class="badge">${x}</span>` : ""}`;
+  const both = (fn, title, help) => { const tt = x => typeof title === "function" ? title(x) : title;   // a title can name each version's own method
+    return card(tag("current", tt(r)), fn(r), help, W + 2) + (A ? card(tag("A", tt(A)), fn(A), help, W + 2) : ""); };
+  let html = "";
+  if (st.procStep === "filter") {
+    const wf = x => { const rows = x.steps.filter(s => s.left != null); return `<table class="dm" style="margin:6px 10px"><tr><th class="l">Step</th><th>Removed</th><th>Left</th></tr>${rows.map(s => `<tr><td class="l">${esc(s.name)}</td><td>${s.removed != null ? s.removed.toLocaleString() : ""}</td><td><b>${s.left.toLocaleString()}</b></td></tr>`).join("")}${x.steps.filter(s => s.cells != null).map(s => `<tr><td class="l">${esc(s.name)}</td><td>${s.cells.toLocaleString()} values</td><td></td></tr>`).join("")}</table>`; };
+    html += both(wf, "Precursors after each filter", "As in Perseus: the row count after every step");
+    // intensity histogram of all values with the cutoffs
+    const hv = []; for (let x = 0; x < INPUT.Q.length; x += 3) { const v = INPUT.Q[x]; if (v === v) hv.push(Math.log2(v)); }
+    const lo = Math.floor(QS.quantile(QS.sortNum(hv), .001)), hi = Math.ceil(QS.quantile(QS.sortNum(hv), .999));
+    const dens = QS.density(hv, lo, hi, 100);
+    html += card("log2 intensity of all values", QC_.lines(W, 260, [{ name: "all values", color: "#257de0", pts: dens }], "log2 intensity", "density", { vline: r.misCut ? Math.log2(r.misCut) : null }) +
+      `<div class="plotnote">Red dashed line: misaligned intensity cutoff (${r.misCut ? r.misCut.toLocaleString() : "off"})${r.noiseCut ? `; noise cutoff ${fmt(r.noiseCut, 1)} (log2 ${fmt(Math.log2(r.noiseCut), 2)})` : ""}.</div>`, "", W + 2);
+    const per = x => QC_.bars(W, 230, Array.from({ length: k }, (_, a) => { let c = 0; for (let i = 0; i < x.keep.length; i++) if (x.Lf[i * k + a] === x.Lf[i * k + a]) c++;
+      return { label: lab(a), color: col(a), segs: [{ v: c }], tip: `${esc(lab(a))}: ${c.toLocaleString()} measured precursors kept` }; }), "precursors", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t, label: (s, a2) => (a2 / 1000).toFixed(1) + "k" });
+    html += both(per, "Measured precursors per sample after filtering", "");
+  } else if (st.procStep === "norm") {
+    const nk = r.keep.length;
+    html += card("Before: filtered, log2", QC_.boxes(W, 260, boxesOf(r.Lf, nk), "log2 intensity"), "", W + 2);
+    html += both(x => QC_.boxes(W, 260, boxesOf(x.Ln, x.keep.length), "log2 intensity"), x => `After: ${esc(NORMS[x.params.norm.method])}`, "");
+    html += both(x => QC_.bars(W, 220, Array.from({ length: k }, (_, a) => { const f = 2 ** -(x.off[a] || 0) * (x.tmm ? 1 / x.tmm[a] : 1);
+      return { label: lab(a), color: col(a), segs: [{ v: f }], tip: `<b>${esc(lab(a))}</b><br>factor ×${fmt(f, 3)}${x.tmm ? `<br>TMM after imputation ×${fmt(1 / x.tmm[a], 3)}` : ""}` }; }), "factor", { hline: 1, label: (s, a2) => fmt(a2, 2), max: undefined }),
+      "Normalization factor per sample", "Multiplier applied to each sample (median over its precursors); 1 = unchanged");
+    // CV per group before / after (precursors measured in all samples of the group)
+    const cvBox = (Mx, rows) => INPUT.groups.map(g => { const v = []; for (let i = 0; i < rows; i++) { const l = g.cols.map(a => Mx[i * k + a]); if (l.some(z => z !== z)) continue; const lin = l.map(z => 2 ** z); v.push(100 * QS.sd(lin) / QS.mean(lin)); }
+      const b = QS.boxStats(v); return { label: g.name, color: grp(g.name).color, stats: b, tip: b ? `${esc(g.name)}: median CV ${fmt(b.q2, 1)}%` : "" }; });
+    html += card("Precursor CV per group: before (left of each pair) and after", QC_.boxes(W, 240, cvBox(r.Lf, nk).flatMap((b, i) => [{ ...b, label: b.label + " before", color: "#bbb" }, { ...cvBox(r.Ln, nk)[i], label: b.label + " after" }]), "CV %", { mb: 70 }), "Precursors measured in every sample of the group", W + 2);
+    html += benchTable("norm", NORMS);
+  } else if (st.procStep === "impute") {
+    const histo = x => { const nk = x.keep.length, mv = [], iv = []; for (let a = 0; a < nk * k; a++) { const v = x.Li[a]; if (!(v === v)) continue; (x.imp[a] ? iv : mv).push(v); }
+      const all = mv.concat(iv), lo = Math.floor(QS.quantile(QS.sortNum(all), .001)), hi = Math.ceil(QS.quantile(QS.sortNum(all), .999)), nb = 60, bw = (hi - lo) / nb;
+      const hm = new Array(nb).fill(0), hi2 = new Array(nb).fill(0); mv.forEach(v => { const b = Math.floor((v - lo) / bw); if (b >= 0 && b < nb) hm[b]++; }); iv.forEach(v => { const b = Math.floor((v - lo) / bw); if (b >= 0 && b < nb) hi2[b]++; });
+      return QC_.hist(W, 260, lo, bw, [{ name: "measured", color: "#257de0", h: hm }, { name: "imputed", color: "#ec4647", h: hi2 }], "log2 intensity", "values") +
+        `<div class="keyrow"><span><i class="swatch" style="background:#257de0"></i>measured ${mv.length.toLocaleString()}</span><span><i class="swatch" style="background:#ec4647"></i>imputed ${iv.length.toLocaleString()} (${fmt(100 * iv.length / (mv.length + iv.length), 1)}%)</span></div>`; };
+    if (r.dpc || A?.dpc) {   // limpa: the detection probability curve, with the observed share detected
+      const dpcPlot = x => { if (!x.dpc) return `<div class="empty">No detection curve for this version (${esc(IMPS[x.params.impute.method])}).</div>`;
+        const nk = x.keep.length, lo = 0, hi = 26, bw = 0.5, nb = (hi - lo) / bw, det = new Array(nb).fill(0), tot = new Array(nb).fill(0);
+        for (let i = 0; i < nk; i++) { let s2 = 0, c = 0; for (let a = 0; a < k; a++) { const v = x.Ln[i * k + a]; if (v === v) { s2 += v; c++; } } if (!c) continue;
+          const b = Math.floor((s2 / c - lo) / bw); if (b >= 0 && b < nb) { det[b] += c; tot[b] += k; } }
+        const obs = [], fit = []; for (let b = 0; b < nb; b++) { const xm = lo + (b + .5) * bw; if (tot[b] >= 50 * k) obs.push([xm, det[b] / tot[b]]); fit.push([xm, 1 / (1 + Math.exp(-(x.dpc[0] + x.dpc[1] * xm)))]); }
+        return QC_.lines(W, 260, [{ name: "observed", color: "#257de0", pts: obs }, { name: "fitted curve", color: "#ec4647", pts: fit }], "mean log2 intensity of the precursor", "share detected", { yr: [0, 1.02] }) +
+          `<div class="keyrow"><span><i class="swatch" style="background:#257de0"></i>observed share of samples where it was detected</span><span><i class="swatch" style="background:#ec4647"></i>DPC: logit P = ${fmt(x.dpc[0], 2)} + ${fmt(x.dpc[1], 3)} × log2 intensity</span></div>`; };
+      html += both(dpcPlot, "Detection probability curve (limpa)", "How likely a precursor is detected at a given intensity. A steep curve means values go missing because they are low; the rollup uses it instead of filling values in");
+    }
+    html += both(histo, x => `Measured and imputed values: ${esc(IMPS[x.params.impute.method])}`, "Imputed values should sit at the low end, where values go missing");
+    html += both(x => QC_.bars(W, 220, Array.from({ length: k }, (_, a) => { let c = 0; for (let i = 0; i < x.keep.length; i++) c += x.imp[i * k + a];
+      return { label: lab(a), color: col(a), segs: [{ v: c }], tip: `${esc(lab(a))}: ${c.toLocaleString()} imputed values` }; }), "imputed values", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), "Imputed values per sample", "");
+    html += benchTable("impute", IMPS);
+  } else if (st.procStep === "rollup") {
+    const cvb = x => QC_.boxes(W, 260, INPUT.groups.map(g => { const v = [], M = x.prot.M; for (let i = 0; i < x.prot.rows.length; i++) { const lin = g.cols.map(a => M[i * k + a]).filter(z => z === z).map(z => 2 ** z); if (lin.length >= 2) v.push(100 * QS.sd(lin) / QS.mean(lin)); }
+      const b = QS.boxStats(v); return { label: g.name, color: grp(g.name).color, stats: b, tip: b ? `${esc(g.name)}: median CV ${fmt(b.q2, 1)}% over ${b.n.toLocaleString()} proteins` : "" }; }), "CV %", { mb: 40, hline: 20 });
+    html += both(cvb, x => `Protein CV per group: ${esc(ROLLS[x.params.rollup.method])}`, "Dashed red line at 20%");
+    const npH = x => { const h = new Array(21).fill(0); for (const c of x.prot.np) h[Math.min(20, c) - 1]++; return QC_.bars(W, 220, h.slice(0, 20).map((v, i) => ({ label: i === 19 ? "20+" : String(i + 1), color: "#3d85c6", segs: [{ v: i === 19 ? v + h[20] : v }], tip: `${(i === 19 ? v + h[20] : v).toLocaleString()} proteins with ${i === 19 ? "20 or more" : i + 1} precursors` })), "proteins", { mb: 40 }); };
+    html += card("Precursors per protein", npH(r), "", W + 2);
+    html += benchTable("rollup", ROLLS);
+  } else if (st.procStep === "stats") {
+    html += card(tag("current", `Volcano: ${esc(r.stats ? r.stats.num + " v " + r.stats.den : "")}`), `<div class="vol" data-which="cur"></div>`, "Green: significant after BH correction; yellow: significant on raw p only; grey: not significant", W + 2);
+    if (A) html += card(tag("A", `Volcano: ${esc(A.stats ? A.stats.num + " v " + A.stats.den : "")}`), `<div class="vol" data-which="A"></div>`, "", W + 2);
+    const ph = x => { if (!x.stats) return ""; const h = new Array(20).fill(0); x.stats.p.forEach((p, i) => { if (p === p && x.stats.keepMF[i]) h[Math.min(19, Math.floor(p * 20))]++; });
+      return QC_.bars(W, 200, h.map((v, i) => ({ label: fmt(i / 20, 2), color: i ? "#9fc5e8" : "#3d85c6", segs: [{ v }], tip: `p ${fmt(i / 20, 2)}–${fmt((i + 1) / 20, 2)}: ${v.toLocaleString()} proteins` })), "proteins", { mb: 40 }) +
+        `<div class="plotnote">A peak at the left over a flat floor means real differences; a flat histogram means few.</div>`; };
+    html += both(ph, "p-value histogram", "");
+    box.innerHTML = html;
+    $$(".vol", box).forEach(el => volcanoDraw(el, el.dataset.which === "A" ? A : r, W));
+    return;
+  }
+  box.innerHTML = html;
+}
+function volcanoDraw(el, x, W) {
+  if (!x.stats) { el.innerHTML = `<div class="empty">Choose two groups to compare.</div>`; return; }
+  const s = x.stats, n = s.fc.length, xs = new Float32Array(n), ys = new Float32Array(n), cl = new Array(n);
+  const lfc = Math.log2(x.params.stats.fc);
+  for (let i = 0; i < n; i++) { const f = s.fc[i], l = f > 0 ? Math.log2(f) : -Math.log2(-f); xs[i] = s.keepMF[i] ? l : NaN; ys[i] = -Math.log10(s.p[i]);
+    cl[i] = s.padj[i] <= x.params.stats.p && Math.abs(l) >= lfc ? "#2e9d2e" : s.p[i] <= x.params.stats.p && Math.abs(l) >= lfc ? "#e5b800" : "#9a9a9a"; }
+  const ymax = Math.max(3, QS.quantile(QS.sortNum(QS.finite(ys)), .999) * 1.05), xm = Math.max(2, QS.quantile(QS.sortNum(QS.finite(Array.from(xs, Math.abs))), .999) * 1.05);
+  QC_.scatter(el, W, 330, xs, ys, { xl: `log2 fold change (${esc(s.num)} / ${esc(s.den)})`, yl: "-log10 p", xr: [-xm, xm], yr: [0, ymax], color: i => cl[i], alpha: .7, r: 1.8,
+    lines: [{ pts: [[-xm, -Math.log10(x.params.stats.p)], [xm, -Math.log10(x.params.stats.p)]], color: "#c00", dash: "4 3", width: 1 }, { pts: [[lfc, 0], [lfc, ymax]], color: "#c00", dash: "4 3", width: 1 }, { pts: [[-lfc, 0], [-lfc, ymax]], color: "#c00", dash: "4 3", width: 1 }] });
+  el.insertAdjacentHTML("beforeend", `<div class="plotnote"><b style="color:#2e9d2e">${s.upA + s.downA}</b> significant after BH · <b style="color:#b38f00">${s.up + s.down}</b> on raw p (${s.up} up, ${s.down} down) · ${s.tested.toLocaleString()} proteins tested (missing factor ≥ ${x.params.stats.mf})</div>`);
+}
+/* compare every method of one step (other settings as they are now), in the second worker */
+function benchTable(step, names) {
+  const b = PROC.benchRes[step];
+  if (!b) return card("Compare all methods", `<div class="plotnote">Runs the whole chain once per method with your other settings and lists the effect on the final results. <button class="btn" data-act="bench:${step}">Compare all methods</button></div>`, "", null);
+  const gs = INPUT.groups.map(g => g.name), cur = st.proc[step === "norm" ? "norm" : step].method;
+  let t = `<table class="dm" style="margin:6px 10px"><tr><th class="l">Method</th>${gs.map(g => `<th style="color:${grp(g).color}">CV ${esc(g)}</th>`).join("")}<th>Up / Down</th><th>BH sig.</th><th>Separation</th><th>Casein error</th><th>ADH CV</th><th>Time</th><th></th></tr>`;
+  Object.keys(names).forEach(mk => {
+    const x = b[mk]; if (!x) { t += `<tr><td class="l">${esc(names[mk])}</td><td colspan="${gs.length + 6}" class="ev">${PROC.benchBusy === step ? "waiting…" : ""}</td><td></td></tr>`; return; }
+    const M = x.metrics; t += `<tr ${mk === cur ? `style="background:#e6f0fb"` : ""}><td class="l">${esc(names[mk])}${mk === cur ? " <b>(current)</b>" : ""}</td>${gs.map(g => `<td>${fmt(M.cv[g], 1)}%</td>`).join("")}<td>${M.up} / ${M.down}</td><td>${M.sigBH}</td><td>${fmt(M.sil, 2)}</td><td>${M.spikeErr === M.spikeErr ? fmt(M.spikeErr, 2) : "–"}</td><td>${M.adhCV === M.adhCV ? fmt(M.adhCV, 1) + "%" : "–"}</td><td class="ev">${fmt(x.ms / 1000, 1)} s</td>
+      <td>${mk === cur ? "" : `<button class="btn" data-act="use:${step}:${mk}">Use</button>`}</td></tr>`;
+  });
+  return card(`Compare all methods (${step === "norm" ? "normalization" : step === "impute" ? "imputation" : "rollup"})`, t + `</table><div class="plotnote">Each row is the full chain with only this step changed. Lower CVs are more precise, but a method that shrinks fold changes also lowers CVs (the benchmarks found this for vsn); look at the spike-in error and the calls too.</div>`, "", null);
+}
+let benchQueue = [];
+function benchStart(step) {
+  const names = step === "norm" ? NORMS : step === "impute" ? IMPS : ROLLS;
+  PROC.benchRes[step] = {}; PROC.benchBusy = step;
+  benchQueue = Object.keys(names).filter(mk => ENGINE || !(R_ONLY[step + ".method"] || []).includes(mk))
+    .map(mk => { const P2 = JSON.parse(JSON.stringify(st.proc)); P2[step].method = mk; coupleLimpa(P2, step); return { step, mk, P: P2, t0: 0 }; });
+  benchNext(); render();
+}
+function benchNext() {
+  const j = benchQueue[0]; if (!j) { PROC.benchBusy = null; if (st.view === "process") render(); return; }
+  j.t0 = performance.now();
+  if (PROC.bench) PROC.bench.postMessage({ type: "run", id: ++PROC.id, tag: "bench", params: j.P });
+  else setTimeout(() => onBench({ data: { type: "result", res: QP.run(INPUT, j.P) } }), 0);
+}
+function onBench(e) {
+  const j = benchQueue.shift(); if (!j) return;
+  if (e.data.type === "result") { const r = e.data.res; r.metrics = metricsOf(r); PROC.benchRes[j.step][j.mk] = { metrics: r.metrics, ms: performance.now() - j.t0 }; }
+  if (st.view === "process") render();
+  benchNext();
+}
+function procAction(a) {
+  if (a === "pin") { if (!PROC.res) return; PROC.pin = { params: JSON.parse(JSON.stringify(st.proc)), res: PROC.res }; render(); return true; }
+  if (a === "unpin") { PROC.pin = null; render(); return true; }
+  if (a === "restoreA") { if (!PROC.pin) return; st.proc = JSON.parse(JSON.stringify(PROC.pin.params)); persist(); procRun(); render(); return true; }
+  if (a === "proc-reset") { st.proc = defaultProc(); persist(); procRun(); render(); return true; }
+  if (a.startsWith("bench:")) { benchStart(a.slice(6)); return true; }
+  if (a.startsWith("use:")) { const [, step, mk] = a.split(":"); st.proc[step].method = mk; coupleLimpa(st.proc, step); persist(); procRun(); render(); return true; }
+}
+
+function renderCompare() { soon("view-compare", "Compare (phase 3)", `<p>Comparisons from the design matrix in Organize, moderated t-test by default (t-test, permutation; Benjamini-Hochberg),
+  volcano (green: significant after correction, yellow: uncorrected only), scatter, heatmap, Venn and the protein view; imputed values in (parentheses); stars shared by every view.</p>`); }
+function renderPublish() { soon("view-publish", "Publish (phase 4)", `<p>Methods text written from the settings actually used, the parameter tree, Excel exports and the session file.</p>`); }
+
+/* ---------- exports, help ---------- */
+function download(name, text) { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" })); a.download = name; a.click(); }
+const csv = v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? "");
+function exportMatrix() {
+  const head = st.level === "protein" ? ["Accession", "Gene", "Description", "Organism", "Flag"] : st.level === "peptide" ? ["Sequence"] : ["Precursor", "Sequence", "Protein"];
+  const lines = [head.concat(C.inc.map(j => sLabel(j) + " log2")).map(csv).join(",")];
+  for (const i of C.R) {
+    const a = st.level === "protein" ? [P[i].acc, P[i].gene, P[i].desc, P[i].org, P[i].flag] : st.level === "peptide" ? [PR.seqs[i]] : [featName("precursor", i), PR.seqs[PR.s[i]], P[PR.p[i]].acc];
+    lines.push(a.concat(C.inc.map(j => { const v = C.M[i * m + j]; return v === v ? v.toFixed(4) : ""; })).map(csv).join(","));
+  }
+  download(`${D.meta.name}_${st.level}_raw.csv`, lines.join("\n"));
+}
+function exportDesign() {
+  const lines = [["Label", "Group", "ID", "Run", "Report column", "QC Spike Level", "Included"].join(",")];
+  st.design.samples.forEach((s, j) => lines.push([s.label, s.group, S[j].id, S[j].run, S[j].col + 1, S[j].spike ?? "", s.include ? "yes" : "no"].map(csv).join(",")));
+  download(`${D.meta.name}_design.csv`, lines.join("\n"));
+}
+function helpDialog() {
+  modal("QuantView Help", `<h3>Workflow</h3><dl>
+  <dt>Load Data</dt><dd>What was read and detected, with a check or a warning for each part, and the recommended settings to approve.</dd>
+  <dt>Organize</dt><dd>Drag samples between groups, rename groups, pick colours, leave samples out; the design matrix shows which comparisons are possible.</dd>
+  <dt>QC</dt><dd>Counts, intensity distributions, correlation, CVs, PCA, missing values, spike-ins and retention time for the raw data.</dd>
+  <dt>Process · Compare · Publish</dt><dd>Coming next: the processing chain with live effects, the statistics, and the report.</dd></dl>
+  <h3>Toolbar</h3><dl><dt>Level</dt><dd>Protein groups, peptides or precursors: every view switches.</dd><dt>Precursor q</dt><dd>Precursors count in a sample only at or below this q-value.</dd></dl>
+  <p>Hover any bar, box, point or cell for its values. Processing runs in the R engine when this page is opened from it (<code>python3 -m quantview serve</code>); opened as a file, the same chain runs in the browser without vsn and limpa. Your groups and settings are kept in this browser.</p>`);
+}
+function glossaryDialog() {
+  modal("Terminology", `<dl><dt>Precursor</dt><dd>One peptide form (sequence + modifications + charge) that the instrument measured.</dd>
+  <dt>Protein group</dt><dd>Proteins that the identified peptides cannot tell apart; reported together.</dd>
+  <dt>SPQC</dt><dd>Study pool QC: a pool of all samples injected several times; its spread measures technical precision.</dd>
+  <dt>CV</dt><dd>Coefficient of variation: standard deviation divided by the mean, in %.</dd>
+  <dt>q-value</dt><dd>The false discovery rate at which an identification is accepted.</dd>
+  <dt>MNAR</dt><dd>Missing not at random: missing because the signal was below detection.</dd></dl>`);
+}
+function aboutDialog() { modal("About QuantView", `<p>QuantView ${esc(D.meta.version)} · built ${esc(D.meta.built)} from ${esc(D.meta.report)}.</p><p>A Scaffold-style viewer for quantitative DIA proteomics, Duke Proteomics.</p>`); }
+
+window.addEventListener("resize", () => { clearTimeout(window._rs); window._rs = setTimeout(render, 150); });
+recalc();
+show(st.view);
+})();

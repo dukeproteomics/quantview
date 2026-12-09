@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuantView - {{TITLE}}</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<div id="app">
+  <div id="titlebar"><span class="logo">QN</span> <span id="wintitle">QuantView</span></div>
+  <div id="menubar">
+    <div class="menu">File
+      <div class="dropdown">
+        <div data-act="export-matrix">Export Current Matrix (Excel CSV)...</div>
+        <div data-act="export-design">Export Sample Design (Excel CSV)...</div>
+        <hr><div data-act="print">Print...</div>
+      </div></div>
+    <div class="menu">View
+      <div class="dropdown">
+        <div data-act="view-load">Load Data</div><div data-act="view-organize">Organize</div><div data-act="view-qc">Quality Control</div>
+        <div data-act="view-process">Process</div><div data-act="view-compare">Compare</div><div data-act="view-publish">Publish</div>
+        <hr><div data-act="toggle-spqc"><span class="chk" id="chk-spqc"></span>Show SPQC Samples in Plots</div>
+        <div data-act="toggle-contam"><span class="chk" id="chk-contam"></span>Hide Contaminants</div>
+      </div></div>
+    <div class="menu">Experiment
+      <div class="dropdown">
+        <div data-act="reset-design">Reset Groups to the Sample Sheet</div>
+      </div></div>
+    <div class="menu">Help
+      <div class="dropdown"><div data-act="help">QuantView Help</div><div data-act="glossary">Terminology</div><div data-act="about">About QuantView</div></div></div>
+  </div>
+  <div id="toolbar">
+    <button class="tb" data-act="view-load" title="Load Data">&#128193;</button>
+    <button class="tb" data-act="export-matrix" title="Export the current matrix">&#128190;</button>
+    <button class="tb" data-act="print" title="Print">&#128424;</button>
+    <span class="sep"></span>
+    <label title="Which features every view shows: protein groups (precursors summed), peptides (stripped sequences) or precursors">Level: <select id="level"></select></label>
+    <label title="A precursor counts in a sample only if its q-value in that sample is at or below this value">Precursor q &le; <select id="qthr"></select></label>
+    <label title="Values used by the QC plots. Raw = the search report's quantities before any processing">Data: <select id="stage"><option value="raw">Raw (report)</option><option value="proc">Processed</option></select></label>
+    <span class="sep"></span>
+    <span id="legend" class="keyrow"></span>
+    <span style="margin-left:auto"></span>
+    <button class="tb help" data-act="help" title="Help">?</button>
+  </div>
+  <div id="main">
+    <div id="nav">
+      <div class="navbtn" data-view="load"><svg viewBox="0 0 48 40"><rect x="5" y="6" width="38" height="28" rx="2" fill="#fff" stroke="#666"/><path d="M5 12 H43" stroke="#666"/><g fill="#3d85c6"><rect x="9" y="16" width="12" height="3"/><rect x="9" y="22" width="18" height="3"/><rect x="9" y="28" width="9" height="3"/></g><path d="M30 24 l4 4 l8 -10" stroke="#2e8b2e" stroke-width="3" fill="none"/></svg><span>Load Data</span></div>
+      <div class="navbtn" data-view="organize"><svg viewBox="0 0 48 40"><rect x="3" y="6" width="12" height="28" fill="#e3f0fb" stroke="#257de0"/><rect x="18" y="6" width="12" height="28" fill="#fde9dc" stroke="#f47230"/><rect x="33" y="6" width="12" height="28" fill="#eee" stroke="#888"/><g fill="#257de0"><rect x="5" y="10" width="8" height="4"/><rect x="5" y="16" width="8" height="4"/></g><g fill="#f47230"><rect x="20" y="10" width="8" height="4"/><rect x="20" y="16" width="8" height="4"/></g><g fill="#888"><rect x="35" y="10" width="8" height="4"/></g></svg><span>Organize</span></div>
+      <div class="navbtn" data-view="qc"><svg viewBox="0 0 48 40"><g stroke="#555"><line x1="10" y1="6" x2="10" y2="34"/><line x1="24" y1="9" x2="24" y2="32"/><line x1="38" y1="4" x2="38" y2="30"/></g><rect x="5" y="12" width="10" height="14" fill="#7fb3e6" stroke="#257de0"/><rect x="19" y="14" width="10" height="12" fill="#f8b48c" stroke="#f47230"/><rect x="33" y="9" width="10" height="14" fill="#9edcc9" stroke="#00b894"/><g stroke="#222" stroke-width="2"><line x1="5" y1="19" x2="15" y2="19"/><line x1="19" y1="20" x2="29" y2="20"/><line x1="33" y1="16" x2="43" y2="16"/></g></svg><span>QC</span></div>
+      <div class="navbtn" data-view="process"><svg viewBox="0 0 48 40"><g fill="#fff" stroke="#3d85c6" stroke-width="2"><rect x="2" y="13" width="10" height="14" rx="2"/><rect x="19" y="13" width="10" height="14" rx="2"/><rect x="36" y="13" width="10" height="14" rx="2"/></g><path d="M12 20 H19 M29 20 H36" stroke="#3d85c6" stroke-width="2.5"/><path d="M5 22 l2 2 l3 -5" stroke="#2e8b2e" stroke-width="2" fill="none"/></svg><span>Process</span></div>
+      <div class="navbtn soon" data-view="compare"><svg viewBox="0 0 48 40"><g fill="#bbb"><circle cx="22" cy="30" r="2"/><circle cx="26" cy="31" r="2"/><circle cx="20" cy="26" r="2"/><circle cx="28" cy="27" r="2"/></g><g fill="#7fc15f"><circle cx="10" cy="12" r="2.5"/><circle cx="38" cy="9" r="2.5"/><circle cx="40" cy="15" r="2.5"/></g><g fill="#f2a600"><circle cx="14" cy="20" r="2.5"/><circle cx="34" cy="21" r="2.5"/></g><path d="M4 36 H44 M24 36 V4" stroke="#888"/></svg><span>Compare</span></div>
+      <div class="navbtn soon" data-view="publish"><svg viewBox="0 0 48 40"><rect x="10" y="3" width="28" height="34" fill="#fff" stroke="#666"/><g stroke="#3d85c6" stroke-width="2"><line x1="14" y1="10" x2="34" y2="10"/><line x1="14" y1="16" x2="34" y2="16"/><line x1="14" y1="22" x2="28" y2="22"/></g><rect x="14" y="26" width="10" height="7" fill="#f2a600"/></svg><span>Publish</span></div>
+      <div id="dashboard"></div>
+    </div>
+    <div id="views">
+      <div class="view" id="view-load"></div>
+      <div class="view" id="view-organize"></div>
+      <div class="view" id="view-qc"></div>
+      <div class="view" id="view-process"></div>
+      <div class="view" id="view-compare"></div>
+      <div class="view" id="view-publish"></div>
+    </div>
+  </div>
+  <div id="statusbar"></div>
+</div>
+<div id="modal" class="hidden"><div class="modal-box"><div class="modal-head"><span id="modal-title"></span><button id="modal-close">&times;</button></div><div id="modal-body"></div></div></div>
+<div id="tip" class="hidden"></div>
+<div id="loading">Opening experiment...</div>
+<script type="application/octet-stream" id="qn-data">{{DATA}}</script>
+<script type="application/octet-stream" id="qn-f32">{{F32}}</script>
+<script type="application/octet-stream" id="qn-u16">{{U16}}</script>
+<script type="application/octet-stream" id="qn-u8">{{U8}}</script>
+<script type="text/plain" id="qn-worker">/*WORKER*/</script>
+<script>/*JS*/</script>
+</body>
+</html>

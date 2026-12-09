@@ -1,0 +1,9 @@
+{
+  "name": "quantview-marketplace",
+  "owner": { "name": "Duke Proteomics" },
+  "description": "QuantView: Scaffold-style quantitative DIA proteomics app (live processing, QC and statistics in the browser).",
+  "plugins": [
+    { "name": "quantview", "source": "./plugins/quantview", "version": "0.0.1",
+      "description": "Build and run QuantView: set up the design, QC the data, try filter / normalize / impute choices and see their effect live, compare groups." }
+  ]
+}
