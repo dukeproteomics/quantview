@@ -276,7 +276,7 @@ function render() {
     .map(g => `<span><i class="swatch" style="background:${g.color}"></i>${esc(g.name)}</span>`).join("");
   dashboard(); POPN = 0;
   ({ load: renderLoad, organize: renderOrganize, qc: renderQC, process: renderProcess, compare: renderCompare, publish: renderPublish })[st.view]();
-  popDone();
+  popDone(); bindZooms();
   $("#statusbar").textContent = `${D.meta.name} · ${D.meta.format} · ${D.meta.level}-level report · ${C.inc.length} of ${m} samples included · ` +
     `${LEVELS[st.level].toLowerCase()} shown, ${st.stage === "proc" && PROC.res ? "processed values (" + esc(NORMS[PROC.res.params.norm.method]) + ", " + esc(IMPS[PROC.res.params.impute.method]) + ", " + esc(ROLLS[PROC.res.params.rollup.method]) + ")" : "raw values"} · ` +
     (PROC.readOnly ? `saved R results (${SAVED.meta.time}) · ` : `engine: ${ENGINE_NAME} · `) + (PROC.res ? `chain: filter ${PROC.res.t.filter.toFixed(0)} · normalize ${PROC.res.t.norm.toFixed(0)} · impute ${PROC.res.t.impute.toFixed(0)} · roll up ${PROC.res.t.rollup.toFixed(0)} · stats ${PROC.res.t.stats.toFixed(0)} ms` : "chain: computing…");
@@ -430,6 +430,17 @@ function card(title, body, help, w) { return `<div class="card" ${w ? `style="wi
    alone, in the big window at its size (BIG: the width, and PH() the height of the plots), the page shows a placeholder ---------- */
 var BIG = null;
 const PH = h => BIG ? Math.max(h, BIG.h) : h;
+/* zoom options for the chart helpers (user, 2026-12-09: zoom on every plot where it makes sense). SZ: one range of samples shown in
+   every per-sample plot (QC, Process, the protein view); XZ: an x range per line plot or histogram. The drags: bindZooms (render). */
+const SZ = n => { const z = st.sZoom && st.sZoom.n === n && st.sZoom.b < n ? st.sZoom : null; return { zk: "s", ztotal: n, zr: z ? [z.a, z.b] : null }; };
+const XZ = key => ({ zk: key, xz: st.xZoom?.[key] || null });
+function bindZooms() {
+  $$(".czoom").forEach(z => xRangeZoom(z, (a, b) => { st.sZoom = { n: +z.dataset.total, a, b }; render(); }, () => { if (st.sZoom) { st.sZoom = null; render(); } }));
+  $$(".nzoom").forEach(z => numRangeZoom(z, (a, b) => { st.xZoom = { ...(st.xZoom || {}), [z.dataset.zk]: [a, b] }; render(); },
+    () => { if (st.xZoom?.[z.dataset.zk]) { delete st.xZoom[z.dataset.zk]; render(); } }));
+  $$("[data-szreset]").forEach(b => b.onclick = () => { st.sZoom = null; render(); });
+  $$("[data-xzreset]").forEach(b => b.onclick = () => { delete st.xZoom?.[b.dataset.xzreset]; render(); });
+}
 function cardPops(box, key, draw) {
   const pre = `card:${key}:`, want = typeof st.pop === "string" && st.pop.startsWith(pre) ? +st.pop.slice(pre.length) : -1;
   if (want < 0) { draw(box); $$(":scope > .card", box).forEach((c, i) => c.querySelector("h4")?.insertAdjacentHTML("beforeend", popBtn(pre + i))); return; }
@@ -454,7 +465,7 @@ const L = () => LEVELS[st.level];
 function qcOverview(box) {
   const W = plotW(box, .5) - 6, cols = C.cols;
   const per = (Lv, title) => QC_.bars(W, PH(260), cols.map(j => ({ label: sLabel(j), color: sColor(j), segs: [{ v: C.counts[Lv][j] }], tip: `<b>${esc(sLabel(j))}</b> (${esc(sGroup(j).name)})<br>${C.counts[Lv][j].toLocaleString()} ${title}` })),
-    title, { label: (s, a) => a >= 1e4 ? (a / 1000).toFixed(1) + "k" : a, yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t });
+    title, { label: (s, a) => a >= 1e4 ? (a / 1000).toFixed(1) + "k" : a, yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t, ...SZ(cols.length) });
   // completeness: features measured in >= k of the plotted samples
   const comp = Lv => { const M = C.mats[Lv], hist = new Array(cols.length + 1).fill(0);
     for (const i of C.rows[Lv]) { let c = 0; for (const j of cols) if (M[i * m + j] === M[i * m + j]) c++; hist[c]++; }
@@ -467,7 +478,7 @@ function qcOverview(box) {
       `<div class="keyrow">${cl.map(l => `<span><i style="background:${l.color}"></i>${l.name}: ${fmt(l.pts[l.pts.length - 1][1], 0)}% in all</span>`).join("")}</div>`, "Read the right end: the share of features measured in every sample", W + 2) +
     card("Precursors per sample: measured vs not", QC_.bars(W, PH(260), cols.map(j => { const a = C.counts.precursor[j], tot = C.rows.precursor.length;
       return { label: sLabel(j), color: sColor(j), segs: [{ v: a, color: sColor(j) }, { v: tot - a, color: "#ddd" }], tip: `<b>${esc(sLabel(j))}</b><br>measured ${a.toLocaleString()}<br>missing ${(tot - a).toLocaleString()} (${fmt(100 * (tot - a) / tot, 1)}%)` }; }),
-      "precursors", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), "Grey = precursors seen in some other sample but missing here", W + 2);
+      "precursors", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t, ...SZ(cols.length) }), "Grey = precursors seen in some other sample but missing here", W + 2);
 }
 function qcDist(box) {
   const W = plotW(box, .5) - 6, M = C.M, R = C.R, cols = C.cols;
@@ -477,12 +488,12 @@ function qcDist(box) {
   const dens = series.map(s => ({ name: s.label, color: s.color, pts: QS.density(s.vals, lo, hi), width: 1.4, tip: s.label }));
   const meds = series.map(s => s.stats?.q2), mm = QS.median(meds);
   const PM = C.mats.precursor, tot = cols.map(j => { let s = 0; for (let i = 0; i < N; i++) { const v = PM[i * m + j]; if (v === v) s += 2 ** v; } return s; }), tm = QS.median(tot);   // raw or processed, as shown
-  box.innerHTML = card(`log2 intensity per sample (${L().toLowerCase()})`, QC_.boxes(W, PH(300), series, "log2 intensity", { hline: mm }), "Dashed red line: median of the sample medians", W + 2) +
-    card("Density of log2 intensities", QC_.lines(W, PH(300), dens, "log2 intensity", "density"), "One line per sample, coloured by group", W + 2) +
+  box.innerHTML = card(`log2 intensity per sample (${L().toLowerCase()})`, QC_.boxes(W, PH(300), series, "log2 intensity", { hline: mm, ...SZ(cols.length) }), "Dashed red line: median of the sample medians", W + 2) +
+    card("Density of log2 intensities", QC_.lines(W, PH(300), dens, "log2 intensity", "density", XZ("qc:dens")), "One line per sample, coloured by group", W + 2) +
     card("Total intensity per sample (% of the median sample)", QC_.bars(W, PH(260), cols.map((j, k) => ({ label: sLabel(j), color: sColor(j), segs: [{ v: 100 * tot[k] / tm }], tip: `<b>${esc(sLabel(j))}</b><br>${fmt(100 * tot[k] / tm, 1)}% of the median total` })),
-      "% of median", { hline: 100, label: (s, a) => fmt(a, 0) }), "Sum of all measured precursor intensities. Bars far from 100% are loading differences.", W + 2) +
+      "% of median", { hline: 100, label: (s, a) => fmt(a, 0), ...SZ(cols.length) }), "Sum of all measured precursor intensities. Bars far from 100% are loading differences.", W + 2) +
     card("Median offset from the median sample (log2)", QC_.bars(W, PH(260), cols.map((j, k) => ({ label: sLabel(j), color: sColor(j), segs: [{ v: Math.abs(meds[k] - mm) }], tip: `<b>${esc(sLabel(j))}</b><br>median ${fmt(meds[k])} (${meds[k] >= mm ? "+" : ""}${fmt(meds[k] - mm)} log2, ×${fmt(2 ** (meds[k] - mm), 2)})` })),
-      "|Δ median| log2", { label: (s, a) => fmt(a, 2) }), "How far each sample's median is from the typical sample", W + 2);
+      "|Δ median| log2", { label: (s, a) => fmt(a, 2), ...SZ(cols.length) }), "How far each sample's median is from the typical sample", W + 2);
 }
 function qcCorr(box) {
   const M = C.M, R = C.R, cols = C.cols, k = cols.length;
@@ -539,21 +550,24 @@ function qcPCA(box) {
   if (!pc) { box.innerHTML = `<div class="empty">PCA needs at least 3 samples and 3 features measured in all of them.</div>`; return; }
   const nPC = pc.scores[0].length, cx = Math.min(st.pcx, nPC - 1), cy = Math.min(st.pcy, nPC - 1);
   const xs = pc.scores.map(s => s[cx]), ys = pc.scores.map(s => s[cy]);
-  const [x0, x1] = QC_.pad(Math.min(...xs), Math.max(...xs), .15), [y0, y1] = QC_.pad(Math.min(...ys), Math.max(...ys), .15);
+  const zk = `pca:${cx}:${cy}:${st.level}:${st.stage}`, PZ = zoomOf(zk);
+  const [x0, x1] = PZ ? PZ.xr : QC_.pad(Math.min(...xs), Math.max(...xs), .15), [y0, y1] = PZ ? PZ.yr : QC_.pad(Math.min(...ys), Math.max(...ys), .15);
   const mrg = { l: 56, r: 12, t: 10, b: 38 }, fr = QC_.frame(W, PH(380), mrg, x0, x1, y0, y1, `PC${cx + 1} (${fmt(pc.var[cx] * 100, 1)}%)`, `PC${cy + 1} (${fmt(pc.var[cy] * 100, 1)}%)`);
-  let b = fr.g;
+  let b = fr.g + `<defs><clipPath id="pcaclip"><rect x="${mrg.l}" y="${mrg.t}" width="${W - mrg.l - mrg.r}" height="${PH(380) - mrg.t - mrg.b}"/></clipPath></defs><g clip-path="url(#pcaclip)">`;
   groupsInPlay().forEach(g => {   // group hulls (lines between members) for readability
     const pts = g.cols.map(j => cols.indexOf(j)).filter(k => k >= 0).map(k => [fr.X(xs[k]), fr.Y(ys[k])]);
     if (pts.length >= 3) { const c = [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length]; pts.sort((p, q) => Math.atan2(p[1] - c[1], p[0] - c[0]) - Math.atan2(q[1] - c[1], q[0] - c[0]));
       b += `<path d="M${pts.map(p => p.join(",")).join("L")}Z" fill="${g.color}" fill-opacity=".12" stroke="${g.color}" stroke-dasharray="3 2"/>`; }
   });
   cols.forEach((j, k) => b += `<circle cx="${fr.X(xs[k])}" cy="${fr.Y(ys[k])}" r="7" fill="${sColor(j)}" stroke="#000" data-tip="<b>${esc(sLabel(j))}</b> (${esc(sGroup(j).name)})<br>PC${cx + 1} ${fmt(xs[k], 1)}, PC${cy + 1} ${fmt(ys[k], 1)}"/><text x="${fr.X(xs[k]) + 9}" y="${fr.Y(ys[k]) + 4}" class="lab">${esc(sLabel(j))}</text>`);
+  b += `</g>`;
   const opt = c => Array.from({ length: nPC }, (_, i) => `<option value="${i}" ${i === c ? "selected" : ""}>PC${i + 1}</option>`).join("");
   const scree = QC_.bars(W, PH(220), pc.var.slice(0, Math.min(cols.length, 8)).map((v, i) => ({ label: "PC" + (i + 1), color: i === cx || i === cy ? "#3d85c6" : "#9fc5e8", segs: [{ v: v * 100 }], tip: `PC${i + 1}: ${fmt(v * 100, 1)}% of the variance` })), "% variance", { mb: 40, label: (s, a) => fmt(a, 1) });
   const load = pc.loadings(cx, 15);
-  box.innerHTML = card(`Scores <select id="pcx">${opt(cx)}</select> vs <select id="pcy">${opt(cy)}</select>`, QC_.svg(W, PH(380), b) + `<div class="plotnote">${pc.nfeat.toLocaleString()} ${L().toLowerCase()} measured in all ${cols.length} samples (log2, centred per feature; not scaled).</div>`, "", W + 2) +
+  box.innerHTML = card(`Scores <select id="pcx">${opt(cx)}</select> vs <select id="pcy">${opt(cy)}</select>`, `<div id="pcabox" style="position:relative;width:${W}px;cursor:crosshair">${QC_.svg(W, PH(380), b).replace("<svg ", `<svg style="width:${W}px" `)}</div>` + `<div class="plotnote">${pc.nfeat.toLocaleString()} ${L().toLowerCase()} measured in all ${cols.length} samples (log2, centred per feature; not scaled)${zoomNote(zk)}</div>`, "", W + 2) +
     card("Scree: variance explained", scree, "", W + 2) +
     card(`Top loadings on PC${cx + 1}`, `<div class="pane-body" style="max-height:300px"><table class="grid"><tr><th>${L().replace(/s$/, "")}</th><th>Loading</th><th>Mean log2</th></tr>${load.map(([i, l]) => `<tr data-tip="${esc(featTip(st.level, i))}"><td>${esc(featName(st.level, i))}</td><td class="num">${fmt(l, 2)}</td><td class="num">${fmt(QS.mean(cols.map(j => C.M[i * m + j])), 1)}</td></tr>`).join("")}</table></div>`, "The features that move the samples most along this component", W + 2);
+  boxZoom($("#pcabox"), fr, zk, [x0, x1], [y0, y1], () => {});
   $("#pcx").onchange = e => { st.pcx = +e.target.value; render(); };
   $("#pcy").onchange = e => { st.pcy = +e.target.value; render(); };
 }
@@ -581,8 +595,8 @@ function qcMissing(box) {
     pairs += `<tr><td class="l">${esc(gs[a].name)} vs ${esc(gs[b].name)}</td><td>${ab}</td><td>${ba}</td></tr>`;
   }
   // missingness pattern image: features sorted by mean intensity (rows), samples (columns)
-  box.innerHTML = card("% missing by intensity", QC_.lines(W, PH(280), missLine, "mean log2 intensity (where measured)", "% of values missing", { yr: [0, Math.max(5, ...missLine[0].pts.map(p => p[1])) * 1.1] }), "If the line falls from left to right, values are missing because they are near the detection limit (MNAR): left-censored imputation fits.", W + 2) +
-    card("Intensity of complete vs incomplete features", QC_.lines(W, PH(280), [{ name: `measured in all (${nC.toLocaleString()})`, color: "#257de0", pts: dC }, { name: `some missing (${nM.toLocaleString()})`, color: "#c0504d", pts: dM }], "mean log2 intensity", "density") +
+  box.innerHTML = card("% missing by intensity", QC_.lines(W, PH(280), missLine, "mean log2 intensity (where measured)", "% of values missing", { ...XZ("qc:missint"), yr: [0, Math.max(5, ...missLine[0].pts.map(p => p[1])) * 1.1] }), "If the line falls from left to right, values are missing because they are near the detection limit (MNAR): left-censored imputation fits.", W + 2) +
+    card("Intensity of complete vs incomplete features", QC_.lines(W, PH(280), [{ name: `measured in all (${nC.toLocaleString()})`, color: "#257de0", pts: dC }, { name: `some missing (${nM.toLocaleString()})`, color: "#c0504d", pts: dM }], "mean log2 intensity", "density", XZ("qc:missdens")) +
       `<div class="keyrow"><span><i style="background:#257de0"></i>measured in all ${k}: ${nC.toLocaleString()}</span><span><i style="background:#c0504d"></i>with missing values: ${nM.toLocaleString()}</span></div>`, "", W + 2) +
     card("Features by number of missing samples", QC_.bars(W, PH(240), nmiss.map((v, c) => ({ label: c + " missing", color: c ? "#c0504d" : "#257de0", segs: [{ v }], tip: `${v.toLocaleString()} ${L().toLowerCase()} missing in ${c} of ${k} samples` })), L().toLowerCase(), { mb: 60, label: (s, a) => a >= 1e4 ? (a / 1000).toFixed(1) + "k" : a, yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), "", W + 2) +
     card("On/off features between groups", `<table class="dm" style="margin:8px 10px"><tr><th>Groups</th><th>in all of 1st, none of 2nd</th><th>in all of 2nd, none of 1st</th></tr>${pairs || "<tr><td colspan=3>needs two groups</td></tr>"}</table>` +
@@ -601,7 +615,7 @@ function qcSpike(box) {
     const ref = byL[0], meas = byL.map(x => x / ref);
     const lin = cols.map(j => M[i * m + j] === M[i * m + j] ? 2 ** M[i * m + j] : NaN), cv = 100 * QS.sd(lin) / QS.mean(lin);
     const kind = p.flag === "spike" ? "casein (by level)" : "ADH (constant)";
-    out += card(`${esc(p.n || p.acc)} <span class="badge">${kind}</span>`, QC_.bars(W, PH(230), series, "intensity", { mb: 60, yfmt: t => t >= 1e6 ? t / 1e6 + "M" : t >= 1e3 ? t / 1e3 + "k" : t }) +
+    out += card(`${esc(p.n || p.acc)} <span class="badge">${kind}</span>`, QC_.bars(W, PH(230), series, "intensity", { ...SZ(cols.length), mb: 60, yfmt: t => t >= 1e6 ? t / 1e6 + "M" : t >= 1e3 ? t / 1e3 + "k" : t }) +
       `<div class="plotnote">${p.flag === "spike" ? lvls.map((lv, k) => `level ${lv}: measured <b>${fmt(meas[k], 2)}×</b> (expected ${fmt(lv / lvls[0], 2)}×)`).join(" · ") : `CV across samples <b>${fmt(cv, 1)}%</b> (expected constant)`}</div>`, esc(p.desc), W + 2);
     const okS = p.flag === "spike" ? lvls.every((lv, k) => Math.abs(Math.log2(meas[k] / (lv / lvls[0]))) < Math.log2(1.5)) : cv < 20;
     // per-sample outliers: more than 2x away from the median of its spike level
@@ -622,8 +636,8 @@ function qcRT(box) {
   }
   const series = cols.map((j, k) => { const b = QS.boxStats(dev[k].map(p => p[1])); return { label: sLabel(j), color: sColor(j), stats: b, tip: b ? `<b>${esc(sLabel(j))}</b><br>median shift ${fmt(b.q2 * 60, 1)} s<br>IQR ${fmt((b.q3 - b.q1) * 60, 1)} s` : "" }; });
   const ls = cols.map((j, k) => ({ name: sLabel(j), color: sColor(j), pts: QS.runningMedian(dev[k].map(p => p[0]), dev[k].map(p => p[1] * 60), 30).map(p => [p[0], p[1]]) }));
-  box.innerHTML = card("Retention-time deviation from the median (minutes)", QC_.boxes(W, PH(300), series, "Δ RT (min)", { hline: 0 }), "Apex RT of each precursor minus its median apex RT over the samples", W + 2) +
-    card("Deviation along the gradient (running median, seconds)", QC_.lines(W, PH(300), ls, "median RT (min)", "Δ RT (s)"), "One line per sample: drift that changes along the run shows up as a slope", W + 2);
+  box.innerHTML = card("Retention-time deviation from the median (minutes)", QC_.boxes(W, PH(300), series, "Δ RT (min)", { hline: 0, ...SZ(cols.length) }), "Apex RT of each precursor minus its median apex RT over the samples", W + 2) +
+    card("Deviation along the gradient (running median, seconds)", QC_.lines(W, PH(300), ls, "median RT (min)", "Δ RT (s)", XZ("qc:rt")), "One line per sample: drift that changes along the run shows up as a slope", W + 2);
 }
 
 /* ---------- not built yet: Process, Compare, Publish ---------- */
@@ -1127,17 +1141,17 @@ function procPlots(box, r, A) {
     const hv = []; for (let x = 0; x < INPUT.Q.length; x += 3) { const v = INPUT.Q[x]; if (v === v) hv.push(Math.log2(v)); }
     const lo = Math.floor(QS.quantile(QS.sortNum(hv), .001)), hi = Math.ceil(QS.quantile(QS.sortNum(hv), .999));
     const dens = QS.density(hv, lo, hi, 100);
-    html += card("log2 intensity of all values", QC_.lines(W, PH(260), [{ name: "all values", color: "#257de0", pts: dens }], "log2 intensity", "density", { vline: r.misCut ? Math.log2(r.misCut) : null }) +
+    html += card("log2 intensity of all values", QC_.lines(W, PH(260), [{ name: "all values", color: "#257de0", pts: dens }], "log2 intensity", "density", { ...XZ("p:int"), vline: r.misCut ? Math.log2(r.misCut) : null }) +
       `<div class="plotnote">Red dashed line: misaligned intensity cutoff (${r.misCut ? r.misCut.toLocaleString() : "off"})${r.noiseCut ? `; noise cutoff ${fmt(r.noiseCut, 1)} (log2 ${fmt(Math.log2(r.noiseCut), 2)})` : ""}.</div>`, "", W + 2);
     const per = x => QC_.bars(W, PH(230), Array.from({ length: k }, (_, a) => { let c = 0; for (let i = 0; i < x.keep.length; i++) if (x.Lf[i * k + a] === x.Lf[i * k + a]) c++;
-      return { label: lab(a), color: col(a), segs: [{ v: c }], tip: `${esc(lab(a))}: ${c.toLocaleString()} measured precursors kept` }; }), "precursors", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t, label: (s, a2) => (a2 / 1000).toFixed(1) + "k" });
+      return { label: lab(a), color: col(a), segs: [{ v: c }], tip: `${esc(lab(a))}: ${c.toLocaleString()} measured precursors kept` }; }), "precursors", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t, label: (s, a2) => (a2 / 1000).toFixed(1) + "k", ...SZ(k) });
     html += both(per, "Measured precursors per sample after filtering", "");
   } else if (st.procStep === "norm") {
     const nk = r.keep.length;
-    html += card("Before: filtered, log2", QC_.boxes(W, PH(260), boxesOf(r.Lf, nk), "log2 intensity"), "", W + 2);
-    html += both(x => QC_.boxes(W, PH(260), boxesOf(x.Ln, x.keep.length), "log2 intensity"), x => `After: ${esc(NORMS[x.params.norm.method])}`, "");
+    html += card("Before: filtered, log2", QC_.boxes(W, PH(260), boxesOf(r.Lf, nk), "log2 intensity", SZ(k)), "", W + 2);
+    html += both(x => QC_.boxes(W, PH(260), boxesOf(x.Ln, x.keep.length), "log2 intensity", SZ(k)), x => `After: ${esc(NORMS[x.params.norm.method])}`, "");
     html += both(x => QC_.bars(W, PH(220), Array.from({ length: k }, (_, a) => { const f = 2 ** -(x.off[a] || 0) * (x.tmm && !x.tmmIn ? 1 / x.tmm[a] : 1);   // results saved before 2026-12-09: TMM came after imputation
-      return { label: lab(a), color: col(a), segs: [{ v: f }], tip: `<b>${esc(lab(a))}</b><br>factor ×${fmt(f, 3)}${x.tmm ? `<br>of which TMM ×${fmt(1 / x.tmm[a], 3)}, SL ×${fmt(f * x.tmm[a], 3)}` : ""}` }; }), "factor", { hline: 1, label: (s, a2) => fmt(a2, 2), max: undefined }),
+      return { label: lab(a), color: col(a), segs: [{ v: f }], tip: `<b>${esc(lab(a))}</b><br>factor ×${fmt(f, 3)}${x.tmm ? `<br>of which TMM ×${fmt(1 / x.tmm[a], 3)}, SL ×${fmt(f * x.tmm[a], 3)}` : ""}` }; }), "factor", { hline: 1, label: (s, a2) => fmt(a2, 2), max: undefined, ...SZ(k) }),
       "Normalization factor per sample", "Multiplier applied to each sample (median over its precursors); 1 = unchanged");
     // CV per group before / after (precursors measured in all samples of the group)
     const cvBox = (Mx, rows) => INPUT.groups.map(g => { const v = []; for (let i = 0; i < rows; i++) { const l = g.cols.map(a => Mx[i * k + a]); if (l.some(z => z !== z)) continue; const lin = l.map(z => 2 ** z); v.push(100 * QS.sd(lin) / QS.mean(lin)); }
@@ -1148,7 +1162,7 @@ function procPlots(box, r, A) {
     const histo = x => { const nk = x.keep.length, mv = [], iv = []; for (let a = 0; a < nk * k; a++) { const v = x.Li[a]; if (!(v === v)) continue; (x.imp[a] ? iv : mv).push(v); }
       const all = mv.concat(iv), lo = Math.floor(QS.quantile(QS.sortNum(all), .001)), hi = Math.ceil(QS.quantile(QS.sortNum(all), .999)), nb = 60, bw = (hi - lo) / nb;
       const hm = new Array(nb).fill(0), hi2 = new Array(nb).fill(0); mv.forEach(v => { const b = Math.floor((v - lo) / bw); if (b >= 0 && b < nb) hm[b]++; }); iv.forEach(v => { const b = Math.floor((v - lo) / bw); if (b >= 0 && b < nb) hi2[b]++; });
-      return QC_.hist(W, PH(260), lo, bw, [{ name: "measured", color: "#257de0", h: hm }, { name: "imputed", color: "#ec4647", h: hi2 }], "log2 intensity", "values") +
+      return QC_.hist(W, PH(260), lo, bw, [{ name: "measured", color: "#257de0", h: hm }, { name: "imputed", color: "#ec4647", h: hi2 }], "log2 intensity", "values", XZ("p:imp")) +
         `<div class="keyrow"><span><i class="swatch" style="background:#257de0"></i>measured ${mv.length.toLocaleString()}</span><span><i class="swatch" style="background:#ec4647"></i>imputed ${iv.length.toLocaleString()} (${fmt(100 * iv.length / (mv.length + iv.length), 1)}%)</span></div>`; };
     if (r.dpc || A?.dpc) {   // limpa: the detection probability curve, with the observed share detected
       const dpcPlot = x => { if (!x.dpc) return `<div class="empty">No detection curve for this version (${esc(IMPS[x.params.impute.method])}).</div>`;
@@ -1156,13 +1170,13 @@ function procPlots(box, r, A) {
         for (let i = 0; i < nk; i++) { let s2 = 0, c = 0; for (let a = 0; a < k; a++) { const v = x.Ln[i * k + a]; if (v === v) { s2 += v; c++; } } if (!c) continue;
           const b = Math.floor((s2 / c - lo) / bw); if (b >= 0 && b < nb) { det[b] += c; tot[b] += k; } }
         const obs = [], fit = []; for (let b = 0; b < nb; b++) { const xm = lo + (b + .5) * bw; if (tot[b] >= 50 * k) obs.push([xm, det[b] / tot[b]]); fit.push([xm, 1 / (1 + Math.exp(-(x.dpc[0] + x.dpc[1] * xm)))]); }
-        return QC_.lines(W, PH(260), [{ name: "observed", color: "#257de0", pts: obs }, { name: "fitted curve", color: "#ec4647", pts: fit }], "mean log2 intensity of the precursor", "share detected", { yr: [0, 1.02] }) +
+        return QC_.lines(W, PH(260), [{ name: "observed", color: "#257de0", pts: obs }, { name: "fitted curve", color: "#ec4647", pts: fit }], "mean log2 intensity of the precursor", "share detected", { yr: [0, 1.02], ...XZ("p:dpc") }) +
           `<div class="keyrow"><span><i class="swatch" style="background:#257de0"></i>observed share of samples where it was detected</span><span><i class="swatch" style="background:#ec4647"></i>DPC: logit P = ${fmt(x.dpc[0], 2)} + ${fmt(x.dpc[1], 3)} × log2 intensity</span></div>`; };
       html += both(dpcPlot, "Detection probability curve (limpa)", "How likely a precursor is detected at a given intensity. A steep curve means values go missing because they are low; the rollup uses it instead of filling values in");
     }
     html += both(histo, x => `Measured and imputed values: ${esc(IMPS[x.params.impute.method])}`, "Imputed values should sit at the low end, where values go missing");
     html += both(x => QC_.bars(W, PH(220), Array.from({ length: k }, (_, a) => { let c = 0; for (let i = 0; i < x.keep.length; i++) c += x.imp[i * k + a];
-      return { label: lab(a), color: col(a), segs: [{ v: c }], tip: `${esc(lab(a))}: ${c.toLocaleString()} imputed values` }; }), "imputed values", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), "Imputed values per sample", "");
+      return { label: lab(a), color: col(a), segs: [{ v: c }], tip: `${esc(lab(a))}: ${c.toLocaleString()} imputed values` }; }), "imputed values", { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t, ...SZ(k) }), "Imputed values per sample", "");
     html += benchTable("impute", IMPS);
   } else if (st.procStep === "rollup") {
     const cvb = x => QC_.boxes(W, PH(260), INPUT.groups.map(g => { const v = [], M = x.prot.M; for (let i = 0; i < x.prot.rows.length; i++) { const lin = g.cols.map(a => M[i * k + a]).filter(z => z === z).map(z => 2 ** z); if (lin.length >= 2) v.push(100 * QS.sd(lin) / QS.mean(lin)); }

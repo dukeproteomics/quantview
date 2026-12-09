@@ -275,19 +275,17 @@ function protPanel(el, r, k) {
   const ctab = `<table class="grid" style="width:100%"><tr><th>Comparison</th><th>FC</th><th>p</th><th>BH p</th><th>MF</th><th>Call</th></tr>${applied.map((cp, kk) => { const c = r.comps[kk];
     return c ? `<tr ${kk === k ? `style="background:#e6f0fb"` : ""}><td>${esc(compName(cp))}</td><td class="num">${fmtFC(c.fc[i])}</td><td class="num">${fmtP(c.p[i])}</td><td class="num">${fmtP(c.padj[i])}</td><td class="num">${fmt(c.mf[i], 2)}${c.keepMF[i] ? "" : " (not tested)"}</td><td>${callTxt(c.call[i])}</td></tr>` : ""; }).join("")}</table>`;
   // value per sample (processed, log2); not measured = from imputation or the detection model
-  const PB = st.pbZoom && st.pbZoom.n === m && st.pbZoom.b < m ? st.pbZoom : null, sa = PB ? Array.from({ length: PB.b - PB.a + 1 }, (_, t) => PB.a + t) : Array.from({ length: m }, (_, a) => a);
-  const ser = sa.map(a => { const v = r.prot.M[i * m + a], ms = r.meas[i * m + a];
+  const ser = Array.from({ length: m }, (_, a) => a).map(a => { const v = r.prot.M[i * m + a], ms = r.meas[i * m + a];
     return { label: sLabel(cols[a]), color: ms ? sColor(cols[a]) : "#ccc", segs: [{ v: v === v ? v : 0, color: ms ? sColor(cols[a]) : "#d6d6d6" }],
       tip: `<b>${esc(sLabel(cols[a]))}</b> (${esc(sGroup(cols[a]).name)})<br>log2 ${fmt(v, 2)}${ms ? "" : "<br><i>no measured precursor: the value comes from imputation or the detection model</i>"}` }; });
-  const bars = `<div class="pbz" style="position:relative;cursor:crosshair" data-w="${W}" data-ml="60" data-mb="60" data-bw="${(W - 70) / sa.length}" data-off="${PB ? PB.a : 0}" data-n="${sa.length}">${QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60 })}</div>`;
+  const bars = QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60, ...SZ(m) });
   const pp = pepPlot(r, pi, k, W, big);
   el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>
       <button class="btn" id="starbtn" style="margin-left:auto" title="Starred proteins are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button>${big || st.pop ? "" : popBtn("prot")}</h4>
     <div style="padding:2px 10px 6px">${esc(q.desc)} · <i>${esc(q.org)}</i>${addedWhy(pi) ? ` · <b style="color:#8e44ad">${esc(addedWhy(pi))}</b>` : ""} · ${r.prot.np[i]} precursors used</div>
-    <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">${PB ? `<b>Zoomed</b>: samples ${PB.a + 1}–${PB.b + 1} of ${m} (kept for other proteins) <button class="btn" data-pbunzoom style="padding:0 6px">Reset zoom</button> · ` : m > 2 ? "Drag across samples to zoom in; double-click to zoom out. " : ""}Grey bars: no measured precursor in that sample.</div>${pp}</div>`;
+    <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">${SZ(m).zr ? "" : "Drag across samples to zoom in; double-click to zoom out. "}Grey bars: no measured precursor in that sample.</div>${pp}</div>`;
   bindPepPlot(el);
-  $$(".pbz", el).forEach(z => xRangeZoom(z, (a, b) => { st.pbZoom = { n: m, a, b }; render(); }, () => { if (st.pbZoom) { st.pbZoom = null; render(); } }));
-  $$("[data-pbunzoom]", el).forEach(b => b.onclick = () => { st.pbZoom = null; render(); });
+
   $("#starbtn").onclick = () => { const s = starred(); s.has(pi) ? s.delete(pi) : s.add(pi); st.stars = [...s]; st.cmpProt = pi; persist(); render(); };
 }
 
@@ -379,8 +377,7 @@ function bindPepPlot(el) {
 }
 /* zoom on a category axis: drag across categories (bars, peptides) to keep a range; z carries the layout in data-*:
    w (drawn width; the SVG may be scaled to its box), ml / mb (margins), bw (category width), off (index of the first shown), n */
-function xRangeZoom(z, onRange, onReset) {
-  const ml = +z.dataset.ml, bw = +z.dataset.bw, off = +z.dataset.off, n = +z.dataset.n, mb = +(z.dataset.mb || 66);
+function dragX(z, mb, onPx, onReset) {   // drag across z; onPx(left, right) in drawn units (the SVG may be scaled to its box)
   const sc = () => z.getBoundingClientRect().width / (+z.dataset.w || z.getBoundingClientRect().width), at = e => (e.clientX - z.getBoundingClientRect().left) / sc();
   let x0 = null, rect = null;
   const move = e => { if (x0 == null) return; const x = at(e);
@@ -388,11 +385,20 @@ function xRangeZoom(z, onRange, onReset) {
     if (rect) Object.assign(rect.style, { left: Math.min(x, x0) * sc() + "px", width: Math.abs(x - x0) * sc() + "px", top: 10 * sc() + "px", bottom: mb * sc() + "px" }); };
   const up = e => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
     if (x0 == null) return; const x = at(e), a = x0; x0 = null; if (!rect) return; rect.remove(); rect = null;
-    if (Math.abs(x - a) <= 6) return;
-    const i0 = Math.max(0, Math.floor((Math.min(x, a) - ml) / bw)), i1 = Math.min(n - 1, Math.floor((Math.max(x, a) - ml) / bw));
-    if (i1 >= i0 && !(i0 === 0 && i1 === n - 1)) onRange(off + i0, off + i1); };
+    if (Math.abs(x - a) > 6) onPx(Math.min(x, a), Math.max(x, a)); };
   z.onmousedown = e => { if (e.button) return; e.preventDefault(); x0 = at(e); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); };
   z.ondblclick = onReset;
+}
+/* zoom on a category axis (bars, boxes, peptides): data-* ml, mb, bw (category width), off (first shown), n (shown), w (drawn width) */
+function xRangeZoom(z, onRange, onReset) {
+  const ml = +z.dataset.ml, bw = +z.dataset.bw, off = +z.dataset.off, n = +z.dataset.n;
+  dragX(z, +(z.dataset.mb || 66), (p0, p1) => { const i0 = Math.max(0, Math.floor((p0 - ml) / bw)), i1 = Math.min(n - 1, Math.floor((p1 - ml) / bw));
+    if (i1 >= i0 && !(i0 === 0 && i1 === n - 1)) onRange(off + i0, off + i1); }, onReset);
+}
+/* zoom on a numeric x axis (lines, histograms): data-* ml, mr, mb, w, x0, x1 (the range drawn) */
+function numRangeZoom(z, onRange, onReset) {
+  const ml = +z.dataset.ml, mr = +z.dataset.mr, W = +z.dataset.w, x0 = +z.dataset.x0, x1 = +z.dataset.x1, v = p => x0 + (p - ml) / (W - ml - mr) * (x1 - x0);
+  dragX(z, +(z.dataset.mb || 38), (p0, p1) => { const a = Math.max(x0, v(p0)), b = Math.min(x1, v(p1)); if (b > a) onRange(a, b); }, onReset);
 }
 
 /* ---------- the proteins table: search, filter, sort, stars ---------- */
@@ -430,6 +436,7 @@ function cmpTable(box, r, k) {
 }
 
 /* ---------- heatmap: z-scores of the chosen proteins, rows and samples clustered (average linkage) ---------- */
+var hmDragged = false;   // a drag on the heatmap is not a click on a cell
 function hclustOrder(n, dist) {   // average-linkage agglomerative clustering; returns the leaf order
   const D = Array.from({ length: n }, (_, i) => Float64Array.from({ length: n }, (_, j) => i === j ? 0 : dist(i, j)));
   const size = new Array(n).fill(1), members = Array.from({ length: n }, (_, i) => [i]), alive = new Set(Array.from({ length: n }, (_, i) => i));
@@ -453,8 +460,10 @@ function cmpHeatmap(box, r, k) {
   const Z = ids.map(i => { const v = cols.map(a => r.prot.M[i * m + a]), f = v.filter(t => t === t), mu = QS.mean(f), sd = QS.sd(f) || 1; return v.map(t => t === t ? (t - mu) / sd : NaN); });
   const rd = (p, q) => { let s = 0, n = 0; for (let j = 0; j < cols.length; j++) { const d = Z[p][j] - Z[q][j]; if (d === d) { s += d * d; n++; } } return n ? Math.sqrt(s / n) : 9; };
   const cd = (p, q) => { let s = 0, n = 0; for (let t = 0; t < ids.length; t++) { const d = Z[t][p] - Z[t][q]; if (d === d) { s += d * d; n++; } } return n ? Math.sqrt(s / n) : 9; };
-  const ro = ids.length > 1 ? hclustOrder(ids.length, rd) : ids.map((_, t) => t), co = cols.length > 1 && ids.length > 1 ? hclustOrder(cols.length, cd) : cols.map((_, t) => t);
-  const big = isBig(box), W = big ? Math.max(600, Math.floor((box.clientWidth - 30) * .62)) : Math.min(1100, box.clientWidth - 30), lab = 130, top = 90, cw = Math.max(10, Math.min(big ? 80 : 46, (W - lab - 20) / cols.length)), ch = ids.length ? Math.max(2, Math.min(big ? 18 : 14, (big ? box.clientHeight - 220 : 620) / ids.length)) : 10;
+  let ro = ids.length > 1 ? hclustOrder(ids.length, rd) : ids.map((_, t) => t); const co = cols.length > 1 && ids.length > 1 ? hclustOrder(cols.length, cd) : cols.map((_, t) => t);
+  const hk = `${k}:${mode}:${scope}:${ids.length}`, HZ = st.hmZoom?.key === hk ? st.hmZoom : null, roAll = ro;
+  if (HZ) ro = ro.slice(HZ.a, HZ.b + 1);
+  const big = isBig(box), W = big ? Math.max(600, Math.floor((box.clientWidth - 30) * .62)) : Math.min(1100, box.clientWidth - 30), lab = 130, top = 90, cw = Math.max(10, Math.min(big ? 80 : 46, (W - lab - 20) / cols.length)), ch = ro.length ? Math.max(2, Math.min(big ? 18 : 14, (big ? box.clientHeight - 220 : 620) / ro.length)) : 10;
   const col = z => { if (z !== z) return "#eee"; const t = Math.max(-1, Math.min(1, z / 2.5)), a = t > 0 ? [192, 57, 43] : [44, 111, 187], w = Math.abs(t); return `rgb(${[0, 1, 2].map(i => Math.round(255 + (a[i] - 255) * w))})`; };
   let b = "";
   co.forEach((cj, xj) => { const a = cols[cj]; b += `<text transform="translate(${lab + (xj + .6) * cw} ${top - 5}) rotate(-55)" class="lab" style="fill:${sColor(INPUT.cols[a])}">${esc(sLabel(INPUT.cols[a]))}</text>`; });
@@ -468,11 +477,26 @@ function cmpHeatmap(box, r, k) {
     <div class="acts" style="padding:4px 10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Proteins
       <select id="hmrows">${Object.entries({ this: "called in this comparison", any: "called in any comparison", starred: "starred" }).map(([v, l]) => `<option value="${v}" ${v === mode ? "selected" : ""}>${l}</option>`).join("")}</select>
       Samples <select id="hmcols"><option value="comp" ${scope === "comp" ? "selected" : ""}>this comparison's</option><option value="all" ${scope === "all" ? "selected" : ""}>all${st.showSPQC ? " (with SPQC)" : ""}</option></select>
-      <span class="ev">${ids.length.toLocaleString()} proteins${capped ? " (the 400 with the lowest p)" : ""}</span></div>
-    ${ids.length ? QC_.svg(W, H, b) : `<div class="empty">No proteins to show.</div>`}</div><div id="cmpprot" style="flex:1;min-width:380px"></div>`;
+      <span class="ev">${ids.length.toLocaleString()} proteins${capped ? " (the 400 with the lowest p)" : ""}${HZ ? ` · <b>zoomed</b>: rows ${HZ.a + 1}–${HZ.b + 1} <button class="btn" data-hmunzoom style="padding:0 6px">Reset zoom</button>` : ids.length > 1 ? " · drag down the rows to zoom in" : ""}</span></div>
+    ${ids.length ? `<div id="hmbox" style="position:relative;cursor:ns-resize" data-w="${W}">${QC_.svg(W, H, b)}</div>` : `<div class="empty">No proteins to show.</div>`}</div><div id="cmpprot" style="flex:1;min-width:380px"></div>`;
   $("#hmrows").onchange = e => { st.hmRows = e.target.value; render(); };
   $("#hmcols").onchange = e => { st.hmCols = e.target.value; render(); };
-  $$("[data-hprot]", box).forEach(el => el.onclick = () => { st.cmpProt = +el.dataset.hprot; render(); });
+  $$("[data-hprot]", box).forEach(el => el.onclick = () => { if (!hmDragged) { st.cmpProt = +el.dataset.hprot; render(); } });
+  $$("[data-hmunzoom]", box).forEach(el => el.onclick = () => { st.hmZoom = null; render(); });
+  const hb = $("#hmbox");
+  if (hb) {   // drag down the rows to keep that range; double-click goes back
+    const sc = () => hb.getBoundingClientRect().width / W, at = e => (e.clientY - hb.getBoundingClientRect().top) / sc(), off = HZ ? HZ.a : 0;
+    let y0 = null, rect = null;
+    const move = e => { if (y0 == null) return; const y = at(e);
+      if (!rect && Math.abs(y - y0) > 6) { rect = document.createElement("div"); rect.className = "zrect"; hb.appendChild(rect); }
+      if (rect) Object.assign(rect.style, { top: Math.min(y, y0) * sc() + "px", height: Math.abs(y - y0) * sc() + "px", left: lab * sc() + "px", right: "0px" }); };
+    const up = e => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up);
+      if (y0 == null) return; const y = at(e), a = y0; y0 = null; if (!rect) return; rect.remove(); rect = null; hmDragged = true; setTimeout(() => { hmDragged = false; }, 0);
+      const r0 = Math.max(0, Math.floor((Math.min(y, a) - top) / ch)), r1 = Math.min(ro.length - 1, Math.floor((Math.max(y, a) - top) / ch));
+      if (r1 > r0 && !(r0 === 0 && r1 === ro.length - 1)) { st.hmZoom = { key: hk, a: off + r0, b: off + r1 }; render(); } };
+    hb.onmousedown = e => { if (e.button) return; e.preventDefault(); y0 = at(e); window.addEventListener("mousemove", move); window.addEventListener("mouseup", up); };
+    hb.ondblclick = () => { if (st.hmZoom) { st.hmZoom = null; render(); } };
+  }
   if (box.clientWidth - W > 420) protPanel($("#cmpprot"), r, k);
   else if ($("#cmpprot")) $("#cmpprot").remove();
 }

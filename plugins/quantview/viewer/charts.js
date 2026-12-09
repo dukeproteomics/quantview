@@ -36,8 +36,17 @@ const QC_ = (() => {
     g += `<text transform="translate(12 ${(m.t + H - m.b) / 2}) rotate(-90)" text-anchor="middle" class="axt">${yl}</text></g>`;
     return { Xc: i => m.l + (i + .5) * bw, bw, Y, g };
   }
+  /* zoomable category axis (one bar or box per sample): the layout goes into data-* for the drag (viewer: xRangeZoom) */
+  const zwrap = (html, o, W, m, n) => !o.zk ? html : `<div class="czoom" style="position:relative;cursor:crosshair" title="Drag across to zoom in; double-click to zoom out" data-zk="${o.zk}" data-total="${o.ztotal}" data-w="${W}" data-ml="${m.l}" data-mb="${m.b}" data-bw="${(W - m.l - m.r) / Math.max(1, n)}" data-off="${o.zr ? o.zr[0] : 0}" data-n="${n}">${html}</div>` +
+    (o.zr ? `<div class="plotnote"><b>Zoomed</b>: samples ${o.zr[0] + 1}–${o.zr[1] + 1} of ${o.ztotal} (all per-sample plots) <button class="btn" data-szreset style="padding:0 6px">Reset zoom</button></div>` : "");
+  /* zoomable numeric x axis (lines, histograms): o.zk = key, o.xz = [x0, x1] when zoomed */
+  const nwrap = (html, o, W, m, x0, x1) => !o.zk ? html : `<div class="nzoom" style="position:relative;cursor:crosshair" title="Drag across to zoom in; double-click to zoom out" data-zk="${o.zk}" data-w="${W}" data-ml="${m.l}" data-mr="${m.r}" data-mb="${m.b}" data-x0="${x0}" data-x1="${x1}">${html}</div>` +
+    (o.xz ? `<div class="plotnote"><b>Zoomed</b>: ${f(x0, 2)} to ${f(x1, 2)} <button class="btn" data-xzreset="${o.zk}" style="padding:0 6px">Reset zoom</button></div>` : "");
+  const clip = (W, H, m) => { const id = "lclip" + (++clip.n); return [`<defs><clipPath id="${id}"><rect x="${m.l}" y="${m.t}" width="${W - m.l - m.r}" height="${H - m.t - m.b}"/></clipPath></defs><g clip-path="url(#${id})">`, `</g>`]; };
+  clip.n = 0;
   /* box plots, one per series: {label, color, stats (QS.boxStats), tip} */
   function boxes(W, H, series, yl, o = {}) {
+    if (o.zr) series = series.slice(o.zr[0], o.zr[1] + 1);
     const st = series.map(s => s.stats).filter(Boolean);
     const [y0, y1] = o.range || pad(Math.min(...st.map(s => s.lo)), Math.max(...st.map(s => s.hi)));
     const m = { l: 52, r: 10, t: 10, b: o.mb || 70 };
@@ -52,10 +61,11 @@ const QC_ = (() => {
       b += `<line x1="${x - w / 2}" x2="${x + w / 2}" y1="${Y(t.q2)}" y2="${Y(t.q2)}" stroke="#222" stroke-width="2"/></g>`;
     });
     if (o.hline != null) b += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(o.hline)}" y2="${Y(o.hline)}" stroke="#c00" stroke-dasharray="4 3"/>`;
-    return svg(W, H, b);
+    return zwrap(svg(W, H, b), o, W, m, series.length);
   }
   /* bars: series of {label, color, segs:[{v, color, name}], tip}; stacked */
   function bars(W, H, series, yl, o = {}) {
+    if (o.zr) series = series.slice(o.zr[0], o.zr[1] + 1);
     const tot = series.map(s => s.segs.reduce((a, x) => a + x.v, 0));
     const y1 = o.max || Math.max(...tot) * 1.08 || 1, m = { l: o.ml || 60, r: 10, t: 10, b: o.mb || 70 };
     const { Xc, bw, Y, g } = catFrame(W, H, m, series.map(s => s.label), 0, y1, yl, { colors: series.map(s => s.color), bold: true, yfmt: o.yfmt });
@@ -68,21 +78,22 @@ const QC_ = (() => {
       b += `</g>`;
     });
     if (o.hline != null) b += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(o.hline)}" y2="${Y(o.hline)}" stroke="#c00" stroke-dasharray="4 3"/>`;
-    return svg(W, H, b);
+    return zwrap(svg(W, H, b), o, W, m, series.length);
   }
   /* lines: [{name, color, pts:[[x,y]], dash, width, band:[[x,lo,hi]]}] */
   function lines(W, H, ls, xl, yl, o = {}) {
-    const xs = ls.flatMap(l => l.pts.map(p => p[0])), ys = ls.flatMap(l => l.pts.map(p => p[1]).concat((l.band || []).flatMap(b => [b[1], b[2]])));
-    const [x0, x1] = o.xr || pad(Math.min(...xs), Math.max(...xs), .01), [y0, y1] = o.yr || pad(Math.min(...ys), Math.max(...ys));
-    const m = { l: 56, r: 12, t: 10, b: 38 }, { X, Y, g } = frame(W, H, m, x0, x1, y0, y1, xl, yl, o);
-    let b = g;
+    const inX = x => !o.xz || (x >= o.xz[0] && x <= o.xz[1]);
+    const xs = ls.flatMap(l => l.pts.map(p => p[0])), ys = ls.flatMap(l => l.pts.filter(p => inX(p[0])).map(p => p[1]).concat((l.band || []).filter(p => inX(p[0])).flatMap(b => [b[1], b[2]])));
+    const [x0, x1] = o.xz || o.xr || pad(Math.min(...xs), Math.max(...xs), .01), [y0, y1] = o.yr || (ys.length ? pad(Math.min(...ys), Math.max(...ys)) : [0, 1]);
+    const m = { l: 56, r: 12, t: 10, b: 38 }, { X, Y, g } = frame(W, H, m, x0, x1, y0, y1, xl, yl, o), [c0, c1] = clip(W, H, m);
+    let b = g + c0;
     ls.forEach(l => {
       if (l.band?.length) b += `<path d="M${l.band.map(p => `${X(p[0])},${Y(p[2])}`).join("L")}L${l.band.slice().reverse().map(p => `${X(p[0])},${Y(p[1])}`).join("L")}Z" fill="${l.color}" fill-opacity=".14"/>`;
       if (l.pts.length) b += `<path d="M${l.pts.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("L")}" fill="none" stroke="${l.color}" stroke-width="${l.width || 1.8}" ${l.dash ? `stroke-dasharray="${l.dash}"` : ""} data-tip="${esc(l.tip || l.name)}"/>`;
       if (l.dots) l.pts.forEach(p => b += `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3" fill="${l.color}" data-tip="${esc(l.name + ": " + f(p[0], 0) + " → " + f(p[1], 0))}"/>`);
     });
     if (o.vline != null) b += `<line x1="${X(o.vline)}" x2="${X(o.vline)}" y1="${m.t}" y2="${H - m.b}" stroke="#c00" stroke-dasharray="4 3"/>`;
-    return svg(W, H, b);
+    return nwrap(svg(W, H, b + c1), o, W, m, x0, x1);
   }
   /* matrix heatmap (n x n) with values; cells carry data-act for clicks */
   function heat(W, labels, colors, val, colour, o = {}) {
@@ -133,15 +144,16 @@ const QC_ = (() => {
   }
   scatter.n = 0;
   /* histogram from pre-binned counts: series [{name, color, h:[counts]}] stacked; bins start at lo, width bw */
-  function hist(W, H, lo, bw, series, xl, yl) {
+  function hist(W, H, lo, bw, series, xl, yl, o = {}) {
     const nb = series[0].h.length, tot = Array.from({ length: nb }, (_, b) => series.reduce((a, s) => a + s.h[b], 0));
-    const m = { l: 60, r: 12, t: 10, b: 38 }, fr = frame(W, H, m, lo, lo + nb * bw, 0, Math.max(...tot) * 1.05 || 1, xl, yl, { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t });
-    let g = fr.g;
+    const [x0, x1] = o.xz || [lo, lo + nb * bw], inB = b => lo + (b + 1) * bw >= x0 && lo + b * bw <= x1;
+    const m = { l: 60, r: 12, t: 10, b: 38 }, fr = frame(W, H, m, x0, x1, 0, Math.max(...tot.filter((_, b) => inB(b))) * 1.05 || 1, xl, yl, { yfmt: t => t >= 1e3 ? t / 1e3 + "k" : t }), [c0, c1] = clip(W, H, m);
+    let g = fr.g + c0;
     for (let b = 0; b < nb; b++) { let acc = 0; const x0 = fr.X(lo + b * bw), x1 = fr.X(lo + (b + 1) * bw);
       g += `<g data-tip="${esc(`${f(lo + b * bw, 1)}–${f(lo + (b + 1) * bw, 1)}: ` + series.map(s => `${s.name} ${s.h[b].toLocaleString()}`).join(", "))}">`;
       series.forEach(s => { if (s.h[b]) g += `<rect x="${x0}" y="${fr.Y(acc + s.h[b])}" width="${Math.max(.5, x1 - x0 - .5)}" height="${fr.Y(acc) - fr.Y(acc + s.h[b])}" fill="${s.color}"/>`; acc += s.h[b]; });
       g += `</g>`; }
-    return svg(W, H, g);
+    return nwrap(svg(W, H, g + c1), o, W, m, x0, x1);
   }
   return { hist, esc, f, niceTicks, pad, frame, svg, catFrame, boxes, bars, lines, heat, seq, scatter };
 })();
