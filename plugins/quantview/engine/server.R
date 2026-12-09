@@ -13,6 +13,8 @@
 #                      (block qn-results, replacing an earlier save), so the file shows the R results without the engine
 #   GET/POST /api/defaults  this computer account's own default settings (the filters), in $QUANTVIEW_DEFAULTS or
 #                      ~/.config/quantview/defaults.json; new experiments start from them (both modes)
+#   GET/POST /api/state  the analyst's settings for this file (process steps, drafts, accepted steps, stars, view options) in
+#                      <file>.state.json next to the .html, so a reload, another browser or a rebuild of the file keeps them
 #   POST /api/design   {design, cols, contam} -> the analyst's groups, names, labels (Organize) and contaminant list, written at once
 #                      into setup.json, the sample sheet (.xlsx) and the file itself (block qn-design), so a reload, another
 #                      browser or a rebuild keeps them (engine/start.R save_design)
@@ -73,6 +75,7 @@ defaults_handle <- function(req, method) {
 }
 
 run_log <- function() sub("\\.html$", ".log.jsonl", html_path)   # next to the experiment file
+state_path <- function() sub("\\.html$", ".state.json", html_path)   # the viewer settings (/api/state)
 
 handle <- function(req) {
   if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
@@ -105,6 +108,14 @@ handle <- function(req) {
     r <- tryCatch(save_design(q), error = function(e) list(error = conditionMessage(e)))
     if (is.null(r$error)) log_line("design saved: ", paste(r$wrote, collapse = ", ")) else log_line("design save failed: ", r$error)
     return(jresp(if (is.null(r$error)) 200L else 500L, r))
+  }
+  if (path == "/api/state") {   # the viewer's settings, kept beside the file
+    sp <- state_path()
+    if (method == "GET") return(jresp(200L, list(state = if (file.exists(sp)) fromJSON(sp, simplifyVector = FALSE) else NULL)))
+    b <- rawToChar(read_body(req)); ok <- tryCatch({ fromJSON(b, simplifyVector = FALSE); TRUE }, error = function(e) FALSE)
+    if (!ok) return(jresp(400L, list(error = "not JSON")))
+    tmp <- paste0(sp, ".tmp"); writeLines(b, tmp, useBytes = TRUE); file.rename(tmp, sp)
+    return(jresp(200L, list(ok = TRUE)))
   }
   if (method == "POST" && path == "/api/log") {   # one line per applied run (settings changed, results, warnings) for Claude to monitor
     e <- fromJSON(rawToChar(read_body(req)), simplifyVector = FALSE); e$file <- basename(html_path)

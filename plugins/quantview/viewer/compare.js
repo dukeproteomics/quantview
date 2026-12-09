@@ -1,7 +1,7 @@
 /* ---------- Compare (phase 3): the comparisons, their tests and calls, volcano, proteins, heatmap, Venn and the protein view ----------
    Spliced into viewer.js (same scope) by build.py. The comparisons live in st.proc.stats.comps ([{num: [groups], den: [groups]}];
    several groups on one side are pooled), so they are a draft like every Process setting: Apply recomputes, Accept records. */
-const CMP_TABS = [["volcano", "Volcano"], ["table", "Proteins"], ["heatmap", "Heatmap"], ["venn", "Venn"]];
+const CMP_TABS = [["volcano", "Volcano"], ["scatter", "Scatter"], ["table", "Proteins"], ["heatmap", "Heatmap"], ["venn", "Venn"]];
 const compName = c => c ? `${[].concat(c.num).join("+") || "?"} v ${[].concat(c.den).join("+") || "?"}` : "?";
 const testGroups = () => (INPUT?.groups || []).filter(g => !g.spqc).map(g => g.name);
 const fmtP = p => p !== p || p == null ? "–" : p < 0.001 ? p.toExponential(1) : fmt(p, 3);
@@ -103,7 +103,7 @@ function renderCompare() {
   if (!r) { box.innerHTML = `<div class="empty">Computing the chain…</div>`; return; }
   if (!applied.length) { box.innerHTML = `<div class="empty">Add a comparison on the left and press Apply.</div>`; return; }
   if (!r.comps?.[st.cmpSel]) { box.innerHTML = `<div class="empty">${pending("stats") ? "Press Apply to compute the comparisons." : "This comparison is not usable: check the groups on each side."}</div>`; return; }
-  ({ volcano: cmpVolcano, table: cmpTable, heatmap: cmpHeatmap, venn: cmpVenn })[st.cmpTab](box, r, st.cmpSel);
+  ({ volcano: cmpVolcano, scatter: cmpScatter, table: cmpTable, heatmap: cmpHeatmap, venn: cmpVenn })[st.cmpTab](box, r, st.cmpSel);
 }
 
 /* ---------- volcano with hover and click; the protein view next to it ---------- */
@@ -133,6 +133,71 @@ function cmpVolcano(box, r, k) {
     for (let i = 0; i < n; i++) { if (xs[i] !== xs[i]) continue; const d = (X(i) - mx) ** 2 + (Y(i) - my) ** 2; if (d < bd) { bd = d; best = i; } } return best; };
   scat.style.cursor = "crosshair";
   scat.onmousemove = e => { const i = near(e); sv.dataset.tip = i < 0 ? "" : protTip(r, k, i); };
+  scat.onclick = e => { const i = near(e); if (i >= 0) { st.cmpProt = rows[i]; render(); } };
+  protPanel($("#cmpprot"), r, k);
+}
+
+/* ---------- X v Y scatter: group means, single samples or the fold changes of two comparisons, coloured by the calls of the
+   selected comparison; hover and click as in the volcano ---------- */
+function scatAxes(r) {
+  const cols = INPUT.cols, out = [];
+  INPUT.groups.forEach(g => out.push({ id: "g:" + g.name, kind: "int", lab: `${g.name} (group mean)`, opt: "Group means" }));
+  cols.forEach((j, a) => out.push({ id: "s:" + a, kind: "int", lab: `${sLabel(j)} (${sGroup(j).name})`, opt: "Samples" }));
+  (st.proc.stats.comps || []).forEach((cp, kk) => r.comps[kk] && out.push({ id: "c:" + kk, kind: "fc", lab: `log2 FC ${compName(cp)}`, opt: "Fold changes" }));
+  return out;
+}
+function scatVals(r, id) {
+  const n = r.prot.rows.length, m = INPUT.m, M = r.prot.M, v = new Float32Array(n).fill(NaN), [t, key] = [id.slice(0, 1), id.slice(2)];
+  if (t === "c") { const c = r.comps[+key]; for (let i = 0; i < n; i++) { const f = c.fc[i]; if (c.keepMF[i] && f === f && f) v[i] = f > 0 ? Math.log2(f) : -Math.log2(-f); } return v; }
+  const as = t === "s" ? [+key] : INPUT.cols.map((j, a) => sGroup(j).name === key ? a : -1).filter(a => a >= 0);
+  for (let i = 0; i < n; i++) { let s = 0, c = 0; for (const a of as) { const x = M[i * m + a]; if (x === x) { s += x; c++; } } if (c) v[i] = s / c; }
+  return v;
+}
+function cmpScatter(box, r, k) {
+  const c = r.comps[k], cp = st.proc.stats.comps[k], rows = r.prot.rows, n = rows.length, P0 = st.proc.stats, stars = starred(), AX = scatAxes(r);
+  const ok = id => AX.some(a => a.id === id);
+  if (!ok(st.scX) || !ok(st.scY)) { st.scX = "g:" + [].concat(cp.den)[0]; st.scY = "g:" + [].concat(cp.num)[0]; }
+  const ax = id => AX.find(a => a.id === id), ox = ax(st.scX), oy = ax(st.scY);
+  const sel = (nm, cur) => `<select id="${nm}">${["Group means", "Samples", "Fold changes"].map(o => { const it = AX.filter(a => a.opt === o); return it.length ? `<optgroup label="${o}">${it.map(a => `<option value="${esc(a.id)}" ${a.id === cur ? "selected" : ""}>${esc(a.lab)}</option>`).join("")}</optgroup>` : ""; }).join("")}</select>`;
+  const xs = scatVals(r, st.scX), ys = scatVals(r, st.scY);
+  // Pearson r and the counts, on the proteins with both values
+  let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, nn = 0;
+  for (let i = 0; i < n; i++) { const a = xs[i], b = ys[i]; if (a === a && b === b) { sx += a; sy += b; sxx += a * a; syy += b * b; sxy += a * b; nn++; } }
+  const rr = nn > 2 ? (nn * sxy - sx * sy) / Math.sqrt((nn * sxx - sx * sx) * (nn * syy - sy * sy)) : NaN;
+  const Wt = box.clientWidth - 20, W = Math.max(440, Math.min(700, Math.floor(Wt * .52))), H = 460;
+  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Scatter<span class="help" data-tip="Each point is a protein group. Pick what goes on each axis: a group's mean (processed log2), one sample, or the log2 fold change of a comparison. Colours are the calls of the comparison selected above: red Up, blue Down (filled: passes BH; pale: raw p only), grey not called. The dashed line is x = y; for intensities the dotted lines mark the fold-change cutoff. Diamonds: added material. Stars: your starred proteins. Click a point for the protein view.">?</span></h4>
+    <div style="padding:4px 10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">X ${sel("scx", st.scX)} Y ${sel("scy", st.scY)} <button class="btn" id="scswap" title="Swap the axes">⇄</button></div>
+    <div id="scat2"></div>
+    <div class="plotnote">${nn.toLocaleString()} proteins with both values · Pearson r = <b>${rr === rr ? fmt(rr, 3) : "–"}</b> · colours: calls in ${esc(compName(cp))} (${c.up} up, ${c.down} down)</div></div>
+    <div id="cmpprot" style="flex:1;min-width:380px"></div>`;
+  box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
+  $("#scx").onchange = e => { st.scX = e.target.value; persist(); render(); };
+  $("#scy").onchange = e => { st.scY = e.target.value; persist(); render(); };
+  $("#scswap").onclick = () => { [st.scX, st.scY] = [st.scY, st.scX]; persist(); render(); };
+  const fin = v => QS.sortNum(QS.finite(Array.from(v))), range = v => { const s = fin(v); return s.length ? [QS.quantile(s, .001), QS.quantile(s, .999)] : [0, 1]; };
+  const [x0, x1] = range(xs), [y0, y1] = range(ys), same = ox.kind === oy.kind;
+  let lo = Math.min(x0, y0), hi = Math.max(x1, y1), pad = (hi - lo) * .04 || 1;
+  const xr = same ? [lo - pad, hi + pad] : [x0 - (x1 - x0) * .04, x1 + (x1 - x0) * .04], yr = same ? xr : [y0 - (y1 - y0) * .04, y1 + (y1 - y0) * .04];
+  const col = i => !c.call[i] ? "#9a9a9a" : c.padj[i] <= P0.p ? (c.call[i] > 0 ? "#c0392b" : "#2c6fbb") : (c.call[i] > 0 ? "#f0a39a" : "#9fc0e6");
+  const lfc = Math.log2(P0.fc), lines = [];
+  if (same) { lines.push({ pts: [[xr[0], xr[0]], [xr[1], xr[1]]], color: "#555", dash: "4 3", width: 1 });
+    if (ox.kind === "int") [lfc, -lfc].forEach(d => lines.push({ pts: [[xr[0], xr[0] + d], [xr[1], xr[1] + d]], color: "#c00", dash: "2 3", width: 1 })); }
+  // called proteins drawn last so they sit on top
+  const ord = Array.from({ length: n }, (_, i) => i).sort((a, b) => (!!c.call[a]) - (!!c.call[b]));
+  const XS = Float32Array.from(ord, i => xs[i]), YS = Float32Array.from(ord, i => ys[i]);
+  const el = $("#scat2"), fr = QC_.scatter(el, W, H, XS, YS, { xl: esc(ox.kind === "int" ? "log2 " + ox.lab : ox.lab), yl: esc(oy.kind === "int" ? "log2 " + oy.lab : oy.lab), xr, yr, color: z => col(ord[z]), alpha: .75, r: 2, lines });
+  const sv = el.querySelector("svg"), cl = (v, a) => Math.max(a[0], Math.min(a[1], v)), X = i => fr.X(cl(xs[i], xr)), Y = i => fr.Y(cl(ys[i], yr));
+  const has = i => xs[i] === xs[i] && ys[i] === ys[i];
+  let over = "";
+  for (let i = 0; i < n; i++) { if (!has(i)) continue; const pi = rows[i];
+    if (addedWhy(pi)) over += `<path d="M${X(i)},${Y(i) - 5}l5,5l-5,5l-5,-5z" fill="none" stroke="#8e44ad" stroke-width="1.5"/>`;
+    if (stars.has(pi)) over += `<text x="${X(i)}" y="${Y(i) + 5}" text-anchor="middle" style="font-size:15px;fill:#d35400">★</text><text x="${X(i) + 8}" y="${Y(i) + 4}" class="lab">${esc(P[pi].gene || P[pi].acc)}</text>`;
+    if (pi === st.cmpProt) over += `<circle cx="${X(i)}" cy="${Y(i)}" r="7" fill="none" stroke="#000" stroke-width="2"/>`; }
+  sv.insertAdjacentHTML("beforeend", over);
+  const scat = el.querySelector(".scat"), near = e => { const b = scat.getBoundingClientRect(), mx = e.clientX - b.left, my = e.clientY - b.top; let best = -1, bd = 64;
+    for (let i = 0; i < n; i++) { if (!has(i)) continue; const d = (X(i) - mx) ** 2 + (Y(i) - my) ** 2; if (d < bd) { bd = d; best = i; } } return best; };
+  scat.style.cursor = "crosshair";
+  scat.onmousemove = e => { const i = near(e); sv.dataset.tip = i < 0 ? "" : protTip(r, k, i) + `<br>x ${fmt(xs[i], 2)} · y ${fmt(ys[i], 2)}`; };
   scat.onclick = e => { const i = near(e); if (i >= 0) { st.cmpProt = rows[i]; render(); } };
   protPanel($("#cmpprot"), r, k);
 }

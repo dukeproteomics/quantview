@@ -61,11 +61,15 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   the time in the step, logged as {"accepted": step, "setting", "warnings"}. Holds for the applied settings of that step and the
   earlier ones on this data and design: changing an earlier step or the design clears it. Disabled while changes are pending.
 - Impute names: "limpa: no imputation; missing values handled by the detection model (DPC-Quant)" vs "None: leave missing values empty".
+- Settings survive a reload and a rebuild: the browser keeps them under quantview:<name>:<precursors>x<samples> (not the build
+  time; older build-time keys are read once), and with the engine also in <file>.state.json beside the .html (/api/state); the
+  newer copy wins. Results are not kept there; the chain reruns on open.
 - Compare (viewer/compare.js, spliced into viewer.js by build.py): comparisons in `stats.comps` ([{num: [groups], den: [groups]}];
   several groups on a side are pooled; SPQC is never a side), same draft / Apply / Accept as Process, computed in the same chain run
   (R qv_stats per comparison; JS the same). Left: builder (+ Add, + Every pair, swap, remove), test and cutoffs, summary (tested,
   up, down, BH, expected by chance from the flat p level, flagged added material, measured on one side only), checks. Tabs:
-  volcano (hover, click; diamonds = added material, rings = one side only, stars), proteins table (filter, search, sort, star),
+  volcano (hover, click; diamonds = added material, rings = one side only, stars), scatter (X / Y = a group mean, one sample or a
+  comparison's log2 FC; coloured by the selected comparison's calls; x = y line, Pearson r), proteins table (filter, search, sort, star),
   heatmap (z-scores, average-linkage rows and samples, <= 400 proteins), Venn (2-3 comparisons, click a count for its proteins);
   the protein view (every comparison, value per sample, grey = no measured precursor, its precursors) sits next to them.
 - Toolbar: one short line of counts at the right (tooltip has the rest); no info box in the nav corner (user, 2026-12-09).

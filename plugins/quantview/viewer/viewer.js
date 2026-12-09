@@ -33,7 +33,14 @@ const QCODE = U8.subarray(0, N * m), IMP = U8.subarray(N * m, 2 * N * m);
 const PAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647", "#8c564b", "#17becf"];
 const SPQC_COL = "#7f7f7f";
 const LEVELS = { protein: "Protein groups", peptide: "Peptides", precursor: "Precursors" };
-const KEY = "quantview:" + (D.meta.name || "") + ":" + (D.meta.built || "");
+/* the browser's copy of the analyst's settings: keyed by the experiment and its data, not the build time, so a rebuilt file keeps them
+   (until 2026-12-09 the key held the build time and every rebuild started over) */
+const KEY = "quantview:" + (D.meta.name || "") + ":" + N + "x" + m;
+function oldKeyState() {   // the newest copy under a former (build-time) key of this experiment
+  const pre = "quantview:" + (D.meta.name || "") + ":", ks = [];
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(pre) && /\d{4}-\d\d-\d\d \d\d:\d\d$/.test(k)) ks.push(k); }
+  ks.sort(); return ks.length ? localStorage.getItem(ks[ks.length - 1]) : null;
+}
 
 /* ---------- state ---------- */
 function sheetDesign() {
@@ -44,7 +51,11 @@ function sheetDesign() {
 }
 const st = { stage: "raw", view: "load", tab: "overview", level: "protein", qthr: 0.01, showSPQC: true, hideContam: false, pair: [0, 1],
              pcx: 0, pcy: 1, approved: false, design: sheetDesign(), contam: { add: [], remove: [] } };
-try { const sv = JSON.parse(localStorage.getItem(KEY) || "null"); if (sv) Object.assign(st, sv); } catch (e) { }
+try { const sv = JSON.parse(localStorage.getItem(KEY) || oldKeyState() || "null"); if (sv) Object.assign(st, sv); } catch (e) { }
+/* with the engine the settings are also kept in <file>.state.json next to the .html (any browser, a cleared cache, a rebuild);
+   the newer of the two copies wins */
+if (ENGINE) try { const j = await (await fetch("api/state", { cache: "no-store" })).json();
+  if (j.state && (j.state.savedAt || 0) > (st.savedAt || 0)) Object.assign(st, j.state); } catch (e) { }
 /* results saved into this file by the R engine ("Save results into the file"): the result, its settings and the design.
    The first time a saved version is opened here, its settings and design replace the browser's own; later edits are kept. */
 let SAVED = null;
@@ -84,8 +95,13 @@ function designChanged() {
     } catch (e) { $("#statusbar").textContent = "Could not save the groups: " + e.message; }
   }, 500);
 }
+let stateTimer = null;
 function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify({ level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen })); } catch (e) { }
+  st.savedAt = Date.now();
+  const keep = { level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, scX: st.scX, scY: st.scY, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
+  try { localStorage.setItem(KEY, JSON.stringify(keep)); } catch (e) { }
+  if (ENGINE) { clearTimeout(stateTimer); stateTimer = setTimeout(() => fetch("api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(keep) })
+    .catch(e => console.error("settings not saved next to the file", e)), 400); }
 }
 (location.hash.slice(1) || "").split("&").forEach(kv => { const [k, v] = kv.split("="); if (!v) return;
   if (k === "view") st.view = v; if (k === "tab") st.tab = v; if (k === "level" && LEVELS[v]) st.level = v; });
