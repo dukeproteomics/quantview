@@ -207,6 +207,16 @@ function exportSheets(r, want) {
   const detCol = as => S_("Detected_Imputed", rows.map((_, i) => detStr(r, i, as)));
   if (want.final) sheets.push({ name: "Normalized Data", cols: [...pinfo(rows), Nm("Precursors", r.prot.np, "i"), detCol(cols.map((_, a) => a)), ...cols.map((j, a) => Nm(sLabel(j) + unit, rows.map((_, i) => val(M[i * mm + a])), it)),
     ...INPUT.groups.map(g => Nm(`${g.name} CV`, gcv(g.name)))] });
+  // processed peptides, as DPDP's peptide_<norm> (Rollup: precursor_impute_<norm> summed per peptide): the filtered, normalized, imputed
+  // precursors summed per peptide (protein + stripped sequence), with their count and Detected_Imputed; empty where nothing was there to sum
+  if (want.ppep) { const key = new Map(), list = [];
+    for (let t = 0; t < r.keep.length; t++) { const ki = r.keep[t], kk = PR.p[ki] + ":" + PR.s[ki]; let e = key.get(kk);
+      if (!e) { e = { p: PR.p[ki], s: PR.s[ki], v: new Float64Array(mm), d: new Int32Array(mm), n: 0 }; key.set(kk, e); list.push(e); }
+      e.n++; for (let a = 0; a < mm; a++) { const x = r.Li[t * mm + a]; if (x === x) e.v[a] += 2 ** x; if (r.Lf[t * mm + a] === r.Lf[t * mm + a]) e.d[a]++; } }
+    const pv = (e, a) => e.v[a] > 0 ? (lin ? e.v[a] : Math.log2(e.v[a])) : NaN;
+    sheets.push({ name: "Normalized Peptide Data", cols: [...pinfo(list.map(e => e.p)), S_("Sequence", list.map(e => PR.seqs[e.s])), S_("Position", list.map(e => PR.pos?.[e.s] ? String(PR.pos[e.s]) : "")),
+      Nm("Precursors", list.map(e => e.n), "i"), S_("Detected_Imputed", list.map(e => Array.from(e.d, c => c ? String(c) : "-").join("."))),
+      ...cols.map((j, a) => Nm(sLabel(j) + unit, list.map(e => pv(e, a)), it))] }); }
   if (want.comps) pubComps(r).forEach(({ cp, c }) => { const nm = compName(cp).replace(/ v /, "_v_").replace(/\s+/g, ""), side = [...[].concat(cp.num), ...[].concat(cp.den)];
     const as = cols.map((j, a) => side.includes(sGroup(j).name) ? a : -1).filter(a => a >= 0), t = Array.from(c.keepMF);
     const ok = (arr) => Array.from(arr, (x, i) => t[i] ? x : NaN);
@@ -228,7 +238,7 @@ function tsv(sheet) {
   return lines.join("\n");
 }
 function pubExport(box, r) {
-  const W = { prec: true, pep: true, final: true, comps: true, params: true, ...(st.expWant || {}) }, comps = pubComps(r);
+  const W = { prec: true, pep: true, final: true, ppep: true, comps: true, params: true, ...(st.expWant || {}) }, comps = pubComps(r);
   const notAcc = Object.keys(STEPS).filter(k => !isAccepted(k));
   const ck = (k, l, tip) => `<label style="display:block;margin:3px 0" ${tip ? `data-tip="${esc(tip)}"` : ""}><input type="checkbox" data-ew="${k}" ${W[k] ? "checked" : ""}> ${l}</label>`;
   box.innerHTML = `<div class="card" style="max-width:820px"><h4>Export</h4><div style="padding:8px 14px">
@@ -238,6 +248,7 @@ function pubExport(box, r) {
     ${ck("prec", `Raw precursor data (${N.toLocaleString()} rows, the report's values)`, "large: about 1 s per 10,000 rows to write")}
     ${ck("pep", "Raw peptide data (sum of the raw precursors)")}
     ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} protein groups, group CVs)`)}
+    ${ck("ppep", "Normalized peptide data (the processed precursors summed per peptide, with Detected_Imputed; as DPDP's peptide table)")}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
     ${ck("params", "Parameters and methods text")}
     <p>Protein values as <select id="expsc"><option value="int">intensity (as DPDP)</option><option value="log2" ${st.expScale === "log2" ? "selected" : ""}>log2</option></select></p>
