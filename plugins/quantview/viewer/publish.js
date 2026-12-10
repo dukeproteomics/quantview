@@ -61,7 +61,10 @@ function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip
   const txt = (id, h, f) => out.push({ id, h, num: false, get: i => f(P[rows[i]]) || "" });
   txt("acc", "Accession", q => q.acc); txt("gene", "Gene", q => PHOS ? q.gname : q.gene);
   if (PHOS) { txt("site", "Sites", q => q.site); txt("mod", "Modified sequence", q => q.mod);
-    out.push({ id: "loc", h: "Site localization", num: false, get: i => P[rows[i]].locTxt || "", tip: locTip() });
+    // numbers only, in the order of the Sites column (user, 2026-12-10: the site is already in its own column; numeric so it sorts);
+    // sorted by the lowest site, so a multi-site peptide sorts by its weakest site
+    out.push({ id: "loc", h: "Site localization", num: true, get: i => P[rows[i]].loc, show: i => (P[rows[i]].sites || []).map(x => x.p.toFixed(2)).join("; "),
+      tip: locTip() + ". One value per site, in the order of the Sites column; sorts by the lowest" });
     txt("cls", "Localized", q => q.cls); }
   txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
@@ -103,7 +106,7 @@ function pubData(box, r) {
     return `<tr data-prow="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td data-pstar="${pi}" style="color:#d35400;cursor:pointer">${stars.has(pi) ? "★" : "☆"}</td>${C2.map(c => { const v = c.get(i);
       if (!c.num) return `<td ${c.id === "desc" ? `style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v)}"` : ""}>${esc(v)}${c.id === "acc" && addedWhy(pi) ? ` <span style="color:#8e44ad" title="${esc(addedWhy(pi))}">◆</span>` : ""}</td>`;
       const grey = c.meas != null && r.meas && !r.meas[i * INPUT.m + c.meas];
-      return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.html ? c.html(v) : c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
+      return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.show ? c.show(i) : c.html ? c.html(v) : c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
   const big = isBig(box);
   box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;${big ? "flex:1;min-width:0" : ""}">
     <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} ${ROWW()}<span class="help" data-tip="The processed ${PHOS ? "phosphopeptide" : "protein"} values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the ${PHOS ? "phosphopeptide" : "protein"} view; ★ stars a${PHOS ? " phosphopeptide" : " protein"}. The Export tab writes this table (and more) to Excel.">?</span>${big ? "" : popBtn("pub:data")}</h4>
@@ -287,7 +290,7 @@ function exportSheets(r, want) {
   const S_ = (h, v) => ({ h, t: "s", v }), Nm = (h, v, t = "f") => ({ h, t, v: Array.from(v, x => x === x && x != null ? x : null) });
   const val = x => x === x ? (lin ? 2 ** x : x) : NaN, it = lin ? "i" : "f", unit = lin ? "" : " (log2)";
   const pinfo = idx0 => { const idx = Array.from(idx0); return [S_("Accession", idx.map(pi => P[pi].g)), S_("Genes", idx.map(pi => PHOS ? P[pi].gname : P[pi].gene)),
-    ...(PHOS ? [S_("Sites", idx.map(pi => P[pi].site)), S_("Modified sequence", idx.map(pi => P[pi].mod || P[pi].seq)), S_("Site localization", idx.map(pi => P[pi].locTxt || "")), S_("Localized (Y / P / N)", idx.map(pi => P[pi].cls || ""))] : []),
+    ...(PHOS ? [S_("Sites", idx.map(pi => P[pi].site)), S_("Modified sequence", idx.map(pi => P[pi].mod || P[pi].seq)), Nm("Site localization (lowest)", idx.map(pi => P[pi].loc)), S_("Site localization (per site)", idx.map(pi => (P[pi].sites || []).map(x => x.p.toFixed(2)).join("; "))), S_("Localized (Y / P / N)", idx.map(pi => P[pi].cls || ""))] : []),
     S_("Description", idx.map(pi => P[pi].desc)), S_("Organism", idx.map(pi => P[pi].org))]; };
   sheets.push({ name: "Sample Info", cols: [S_("Label", cols.map(j => sLabel(j))), S_("Group", cols.map(j => sGroup(j).name)), S_("Run", cols.map(j => S[j].run || "")), S_("ID", cols.map(j => S[j].id || "")), Nm("Normalization factor", cols.map((j, a) => r.off?.[a] != null ? 2 ** -r.off[a] : NaN))] });
   const raw = (i, j) => { const x = Q[i * m + j]; return x === x && x > 0 ? x : NaN; };

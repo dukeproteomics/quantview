@@ -141,8 +141,9 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   Localization per site (user, 2026-12-10; the DPDP app's Local / Local2, max over runs kept): each phosphopeptide row has
   sites [{s, p}] (EG.ProteinPTMLocations names paired with prec.lp in peptide order; without protein positions "S12 (peptide)"),
   cls Y / P / N at LOC_CUT 0.75, locTxt; loc = min (sorting). Shown by locHTML (green >= 0.75, red below) in tooltips, the Compare
-  table + panel (filter any / Y / Y or P, st.cmpLoc), the Venn list, Publish (Site localization, Localized; filters locY / locYP)
-  and Excel. All phosphopeptides are still tested (as DPDP; the user kept this). The Phospho step judges each site on its own
+  table + panel (filter any / Y / Y or P, st.cmpLoc), the Venn list, Publish (Site localization = numbers only, in Sites order,
+  sorts by the lowest (user: the site has its own column); Localized; filters locY / locYP) and Excel (Site localization
+  (lowest) numeric + (per site) text). All phosphopeptides are still tested (as DPDP; the user kept this). The Phospho step judges each site on its own
   (peps.lp per site; phospho.R keeps sites with p >= locMin, so good sites of P peptides count; site_table has loc; "localized"
   = tested phosphopeptides with a kept site). 11485: 71,693 sites, 53,105 at >= 0.75; Y / P / N 46,112 / 1,840 / 16,448; per-site
   rule 34,943 unique sites (was 34,861), 678 Up / 954 Down; Down still GCN2, DSTYK, PLK3, TLK1, GRK2.
