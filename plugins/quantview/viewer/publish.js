@@ -61,7 +61,7 @@ function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip
   const txt = (id, h, f) => out.push({ id, h, num: false, get: i => f(P[rows[i]]) || "" });
   txt("acc", "Accession", q => q.acc); txt("gene", "Gene", q => PHOS ? q.gname : q.gene);
   if (PHOS) { txt("site", "Sites", q => q.site); txt("mod", "Modified sequence", q => q.mod);
-    out.push({ id: "loc", h: "Site localization", num: false, get: i => P[rows[i]].locTxt || "", tip: LOC_TIP });
+    out.push({ id: "loc", h: "Site localization", num: false, get: i => P[rows[i]].locTxt || "", tip: locTip() });
     txt("cls", "Localized", q => q.cls); }
   txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
@@ -97,7 +97,7 @@ function pubData(box, r) {
     return String(x).localeCompare(String(y)) * dir; }); }
   const PER = 100, pages = Math.max(1, Math.ceil(idx.length / PER)), pg = Math.min(st.pubPage || 0, pages - 1), show = idx.slice(pg * PER, pg * PER + PER);
   const fl = [["all", "All"], ["called", "Called in any comparison"], ["starred", "Starred"], ["added", "Added material only"], ["noadded", "Without added material"],
-    ...(PHOS ? [["locY", "Localized: every site ≥ 0.75 (Y)"], ["locYP", "At least one site ≥ 0.75 (Y or P)"]] : [])];
+    ...(PHOS ? [["locY", `Localized: every site ≥ ${LOC_CUT} (Y)`], ["locYP", `At least one site ≥ ${LOC_CUT} (Y or P)`]] : [])];
   const head = `<tr><th></th>${C2.map(c => `<th data-psort="${c.id}" style="cursor:pointer;${c.color ? `color:${c.color}` : ""}" ${c.tip ? `data-tip="${esc(c.tip)}"` : ""}>${esc(c.h)}${sc === c ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
   const body = show.map(i => { const pi = rows[i];
     return `<tr data-prow="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td data-pstar="${pi}" style="color:#d35400;cursor:pointer">${stars.has(pi) ? "★" : "☆"}</td>${C2.map(c => { const v = c.get(i);
@@ -212,7 +212,7 @@ function methodsText(r) {
     : im.method === "perseus" ? `Missing values. Missing values were imputed from a normal distribution down-shifted by ${im.shift} SD with a width of ${im.width} SD of each sample's measured values (as in Perseus).`
     : `Missing values. Missing values were imputed with ${IMPS[im.method]}.`);
   const ro = p.rollup;
-  if (PHOS) out.push(`Phosphopeptide quantities. The analysis was at the peptide level, with no protein rollup: each peptide, defined by protein group and modified sequence, is the sum of its precursors' intensities. Only phosphopeptides were tested and reported (${pl(r.prot.rows.filter(pi => P[pi].phos).length, "phosphopeptide")}; adjusted p over the phosphopeptides only). Each phosphosite has its own localization probability, the highest over runs and precursors (Spectronaut EG.PTMProbabilities); a site with at least 0.75 is localized, and a phosphopeptide is classed Y (every site localized), P (some) or N (none).`);
+  if (PHOS) out.push(`Phosphopeptide quantities. The analysis was at the peptide level, with no protein rollup: each peptide, defined by protein group and modified sequence, is the sum of its precursors' intensities. Only phosphopeptides were tested and reported (${pl(r.prot.rows.filter(pi => P[pi].phos).length, "phosphopeptide")}; adjusted p over the phosphopeptides only). Each phosphosite has its own localization probability, the highest over runs and precursors (Spectronaut EG.PTMProbabilities); a site with at least ${LOC_CUT} is localized, and a phosphopeptide is classed Y (every site localized), P (some) or N (none).`);
   else out.push(`Protein quantities. ${ro.method === "limpa" ? "Protein quantities and their standard errors were estimated from the precursors with DPC-Quant (limpa)."
     : ro.method === "sum" ? "Protein intensities are the sum of their precursors' intensities." : ro.method === "topn" ? `Protein intensities are the mean of their ${ro.topn} most intense precursors.`
     : ro.method === "maxlfq" ? "Protein intensities were estimated with the MaxLFQ algorithm." : ro.method === "medpolish" ? "Protein intensities were estimated by median polish of their precursors." : `Protein intensities: ${ROLLS[ro.method]}.`} ${pl(r.prot.rows.length, "protein group")} were quantified.`);
@@ -248,7 +248,7 @@ function pubSettings(box, r) {
     <div style="padding:6px 12px">
       <details open style="margin:4px 0"><summary><b>Data</b></summary><table class="grid" style="margin:4px 0 6px 18px">
         <tr><td>Report</td><td>${esc(D.meta.report)} (${esc(D.meta.format)}, ${esc(D.meta.level)} level)</td></tr><tr><td>Sample sheet</td><td>${esc(D.meta.sample_sheet || "–")}</td></tr>
-        <tr><td>File built</td><td>${esc(D.meta.built)} · QuantView ${esc(D.meta.version)}</td></tr><tr><td>q-value cutoff</td><td>${st.qthr}</td></tr>
+        <tr><td>File built</td><td>${esc(D.meta.built)} · QuantView ${esc(D.meta.version)}</td></tr><tr><td>q-value cutoff</td><td>${st.qthr}</td></tr>${PHOS ? `<tr><td>Site localization ≥</td><td>${LOC_CUT}</td></tr>` : ""}
         <tr><td>Samples</td><td>${INPUT.cols.length} of ${m} included: ${INPUT.groups.map(g => `${esc(g.name)}${g.spqc ? " (SPQC)" : ""}`).join(", ")}</td></tr>
         <tr><td>Contaminant list</td><td>${CONTAM.size} protein groups${st.contam.add.length || st.contam.remove.length ? ` (${st.contam.add.length} added, ${st.contam.remove.length} removed by you)` : ""}</td></tr>
         <tr><td>Engine</td><td>${esc(r.saved ? "saved R results" : ENGINE_NAME)}</td></tr></table></details>
@@ -262,7 +262,7 @@ function pubSettings(box, r) {
 }
 function sessionData() {
   return { quantview: "session", version: D.meta.version, name: D.meta.name, precursors: N, samples: S.map(s => s.col), saved: new Date().toLocaleString(),
-    design: st.design, contam: st.contam, qthr: st.qthr, proc: st.proc, accepted: st.accepted, stars: st.stars || [] };
+    design: st.design, contam: st.contam, qthr: st.qthr, ...(PHOS ? { locCut: LOC_CUT } : {}), proc: st.proc, accepted: st.accepted, stars: st.stars || [] };
 }
 function openSession(txt) {
   let j; try { j = JSON.parse(txt); } catch (e) { return modal("Session file", "<p>This is not a QuantView session file.</p>"); }
@@ -270,6 +270,7 @@ function openSession(txt) {
   const same = j.name === D.meta.name && j.precursors === N && JSON.stringify(j.samples) === JSON.stringify(S.map(s => s.col));
   if (!same && !confirm(`This session was saved for ${j.name} (${(j.precursors || 0).toLocaleString()} precursors), not this file. Use its settings anyway?`)) return;
   if (same) Object.assign(st, { design: j.design, contam: j.contam, qthr: j.qthr });
+  if (j.locCut != null) st.locCut = j.locCut;
   Object.assign(st, { proc: j.proc, pdraft: null, accepted: same ? j.accepted : {}, stars: same ? j.stars : st.stars });
   persist(); if (same) designChanged();
   $("#statusbar").textContent = `Opened the session saved ${j.saved}; reloading…`; setTimeout(() => location.reload(), 900);
@@ -326,7 +327,7 @@ function exportSheets(r, want) {
   if (want.params) {
     const p = st.proc, kv = [];
     const walk = (pre, o) => Object.entries(o).forEach(([k, v]) => v && typeof v === "object" && !Array.isArray(v) ? walk(pre + k + ".", v) : kv.push([pre + k, typeof v === "object" ? JSON.stringify(v) : String(v)]));
-    walk("", p); kv.push(["qvalue_cutoff", String(st.qthr)]); Object.keys(STEPS).forEach(k => kv.push([`accepted.${k}`, isAccepted(k) ? st.accepted[k].time : "no"]));
+    walk("", p); kv.push(["qvalue_cutoff", String(st.qthr)]); if (PHOS) kv.push(["site_localization_cutoff", String(LOC_CUT)]); Object.keys(STEPS).forEach(k => kv.push([`accepted.${k}`, isAccepted(k) ? st.accepted[k].time : "no"]));
     sheets.push({ name: "Parameters", cols: [S_("Setting", kv.map(x => x[0])), S_("Value", kv.map(x => x[1]))] });
     sheets.push({ name: "Methods", cols: [S_("Methods", methodsText(r))] });
   }

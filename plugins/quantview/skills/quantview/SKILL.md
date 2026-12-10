@@ -146,6 +146,11 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   (peps.lp per site; phospho.R keeps sites with p >= locMin, so good sites of P peptides count; site_table has loc; "localized"
   = tested phosphopeptides with a kept site). 11485: 71,693 sites, 53,105 at >= 0.75; Y / P / N 46,112 / 1,840 / 16,448; per-site
   rule 34,943 unique sites (was 34,861), 678 Up / 954 Down; Down still GCN2, DSTYK, PLK3, TLK1, GRK2.
+  The cutoff is a setting (user, 2026-12-10; DPDP ptm_local): Load "Site localization ≥" (#ap-loc, phospho files only) sets
+  st.locCut (persisted, in session files, run log "setting"), setLocCut() recomputes every class; LOC_CUT drives the colours,
+  Compare / Publish filters and labels, locTip(), the methods, the Publish settings and the Parameters sheet
+  (site_localization_cutoff). The Phospho view's locMin starts from it (phDefaults); changing it in Load clears st.ph.locMin.
+  11485: Y = 46,112 at 0.75, 43,218 at 0.9; sites localized 53,105 at 0.75, 50,154 at 0.9.
   The Phospho view POSTs /api/phospho {settings, peps (tested phosphopeptides: id, acc, gene, site, loc), comps (per applied
   comparison the tested phosphopeptides' fc, p, padj, call)}; the job makes the sites (one per site, most significant peptide),
   UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library (Python with

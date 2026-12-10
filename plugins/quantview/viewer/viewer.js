@@ -33,7 +33,8 @@ $("#loading").remove();
    PTM runs; only the phosphopeptides are tested (DPDP's PTM rule). Each row keeps its protein's fields (acc, desc, org, flag, g),
    gene = the label shown everywhere ("GENE S48"; the gene alone in gname), prot = its protein group (PROTS), site, mod, seq, loc
    (localization: the lowest over its sites of the highest probability over runs and precursors; DPDP Local2 = Y at >= 0.75). */
-const PHOS = !!D.prec.site, PROTS = D.proteins, LOC_CUT = 0.75;   // DPDP ptm_local
+const PHOS = !!D.prec.site, PROTS = D.proteins;
+let LOC_CUT = 0.75;   // the site localization cutoff (DPDP ptm_local); the analyst sets it in Load (st.locCut), setLocCut applies it
 if (PHOS) {
   const pr = D.prec, key = new Map(), ent = [], lp = [], idx = new Array(pr.n);
   for (let i = 0; i < pr.n; i++) {
@@ -52,7 +53,6 @@ if (PHOS) {
       if (names.length !== l.length) { names = []; const s = (e.mod || "").replace(/^_|_$/g, ""); let n = 0;
         for (let j = 0; j < s.length; j++) { if (s[j] === "[") { const t = s.indexOf("]", j); if (s.slice(j, t + 1) === "[Phospho (STY)]") names.push(`${s[j - 1] || "?"}${n} (peptide)`); j = t; continue; } n++; } }
       e.sites = l.map((p, t) => ({ s: names[t] || "?", p }));
-      e.cls = !l.length ? "N" : Math.min(...l) >= LOC_CUT ? "Y" : Math.max(...l) >= LOC_CUT ? "P" : "N";
       e.locTxt = e.sites.map(x => `${x.s} ${x.p.toFixed(2)}`).join("; "); }
     e.loc = l ? (l.length ? Math.min(...l) : 0) : NaN;
     e.gene = `${e.gname || e.n || e.acc} ${e.phos ? (e.site || "phospho") : e.seq}`; });
@@ -63,9 +63,11 @@ const S = D.samples, m = S.length, N = D.prec.n, P = D.proteins, PR = D.prec;
 const ROW = PHOS ? { one: "phosphopeptide", many: "phosphopeptides", Many: "Phosphopeptides", rollTo: "peptides" } : { one: "protein", many: "proteins", Many: "Protein groups", rollTo: "proteins" };
 /* a row's name for tooltips and titles: phospho files show the phosphopeptide (gene + site, modified sequence, localization), not
    the protein accessions (user: "on the volcanos I care about the phospho peptides not protein accessions") */
-const LOC_TIP = "per site: the highest localization probability over runs and precursors (EG.PTMProbabilities); class Y = every site ≥ 0.75, P = some, N = none (the DPDP app's Local / Local2)";
+const locTip = () => `per site: the highest localization probability over runs and precursors (EG.PTMProbabilities); class Y = every site ≥ ${LOC_CUT}, P = some, N = none (the DPDP app's Local / Local2; set the cutoff in Load)`;
+// class of each phosphopeptide at the cutoff: Y = every site at or above it, P = some, N = none
+function setLocCut(v) { LOC_CUT = v; for (const e of D.proteins) if (e.sites) e.cls = !e.sites.length ? "N" : e.sites.every(x => x.p >= v) ? "Y" : e.sites.some(x => x.p >= v) ? "P" : "N"; }
 const locHTML = q => q.sites ? `${q.sites.map(x => `<span style="color:${x.p >= LOC_CUT ? "#2e7d32" : "#c0392b"}">${esc(x.s)} ${x.p.toFixed(2)}</span>`).join("; ")} <b>${q.cls}</b>` : "";
-const rowName = q => PHOS ? `<b>${esc(q.gname || q.n || q.acc)} ${esc(q.phos ? q.site || "phospho" : "")}</b> <span style="font-family:monospace;font-size:.92em">${esc(q.mod || q.seq || "")}</span>${q.sites ? ` · <span data-tip="${esc(LOC_TIP)}">localization ${locHTML(q)}</span>` : ""}` : `<b>${esc(q.gene || q.acc)}</b> ${esc(q.g)}`;
+const rowName = q => PHOS ? `<b>${esc(q.gname || q.n || q.acc)} ${esc(q.phos ? q.site || "phospho" : "")}</b> <span style="font-family:monospace;font-size:.92em">${esc(q.mod || q.seq || "")}</span>${q.sites ? ` · <span data-tip="${esc(locTip())}">localization ${locHTML(q)}</span>` : ""}` : `<b>${esc(q.gene || q.acc)}</b> ${esc(q.g)}`;
 const QCODE = U8.subarray(0, N * m), IMP = U8.subarray(N * m, 2 * N * m);
 const PAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647", "#8c564b", "#17becf"];
 const SPQC_COL = "#7f7f7f";
@@ -94,6 +96,7 @@ try { const sv = JSON.parse(localStorage.getItem(KEY) || oldKeyState() || "null"
    the newer of the two copies wins */
 if (ENGINE) try { const j = await (await fetch("api/state", { cache: "no-store" })).json();
   if (j.state && (j.state.savedAt || 0) > (st.savedAt || 0)) Object.assign(st, j.state); } catch (e) { }
+if (PHOS) setLocCut(st.locCut ?? 0.75);
 if ((st.rows || "prot") !== (PHOS ? "pep" : "prot")) { st.stars = []; st.cmpProt = null; st.rows = PHOS ? "pep" : "prot"; }   // stars made on proteins don't apply to peptide rows
 /* results saved into this file by the R engine ("Save results into the file"): the result, its settings and the design.
    The first time a saved version is opened here, its settings and design replace the browser's own; later edits are kept. */
@@ -137,7 +140,7 @@ function designChanged() {
 let stateTimer = null;
 function persist() {
   st.savedAt = Date.now();
-  const keep = { rows: st.rows, level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, pp: st.pp, pubTab: st.pubTab, scX: st.scX, scY: st.scY, stage: st.stage, pw: st.pw, pwTab: st.pwTab, pwComp: st.pwComp, pwOnt: st.pwOnt, ph: st.ph, phTab: st.phTab, phComp: st.phComp, phDir: st.phDir, phKt: st.phKt, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
+  const keep = { rows: st.rows, level: st.level, qthr: st.qthr, locCut: st.locCut, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, pp: st.pp, pubTab: st.pubTab, scX: st.scX, scY: st.scY, stage: st.stage, pw: st.pw, pwTab: st.pwTab, pwComp: st.pwComp, pwOnt: st.pwOnt, ph: st.ph, phTab: st.phTab, phComp: st.phComp, phDir: st.phDir, phKt: st.phKt, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
   try { localStorage.setItem(KEY, JSON.stringify(keep)); } catch (e) { }
   if (ENGINE) { clearTimeout(stateTimer); stateTimer = setTimeout(() => fetch("api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(keep) })
     .catch(e => console.error("settings not saved next to the file", e)), 400); }
@@ -382,6 +385,7 @@ function renderLoad() {
     every view recomputes at once. Filtering, normalization and imputation are chosen in <b>Process</b>, where each choice shows its effect on the final results.</div>
     <table class="approve"><tr><th>Setting</th><th>Recommended</th><th>Why</th></tr>
       <tr><td>Analysis level</td><td><select id="ap-level">${Object.entries(LEVELS).map(([k, l]) => `<option value="${k}" ${k === st.level ? "selected" : ""}>${l}</option>`).join("")}</select></td><td class="why">${PHOS ? `The report has phosphosite localization, so the analysis stays at the peptide level: each modified peptide is the sum of its precursors, and the questions are about phosphopeptides.` : `The report has precursors, so proteins (sum of their precursors) and peptides can both be built. Protein level answers "which proteins change".`}</td></tr>
+      ${PHOS ? `<tr><td>Site localization ≥</td><td><input id="ap-loc" type="number" min="0.5" max="1" step="0.05" value="${LOC_CUT}" style="width:70px"></td><td class="why">A phosphosite is localized when its localization probability (the highest over runs and precursors) reaches this; a phosphopeptide is Y when every site does, P when some do, N when none do. 0.75 is the usual cutoff (DPDP, MaxQuant class I). Used for the classes, filters and methods, and as the Phospho view's starting cutoff. Every phosphopeptide is still tested.</td></tr>` : ""}
       <tr><td>Precursor q-value</td><td><select id="ap-q">${[0.001, 0.005, 0.01, 0.05].map(q => `<option ${q === st.qthr ? "selected" : ""}>${q}</option>`).join("")}</select></td><td class="why">1% is the report's own cutoff; values Spectronaut filtered are already missing.</td></tr>
       <tr><td>SPQC samples</td><td>QC reference only</td><td class="why">${spqc} pooled QC injections: used to judge precision (CV) and for filters; never in a comparison.</td></tr>
       <tr><td>Contaminants</td><td>Flag, keep</td><td class="why">${CONTAM.size} protein groups on the contaminant list (<a href="#" data-act="contam-list">see / edit</a>). They stay in the data, flagged; Process → Filter can remove them, View → Hide Contaminants hides them.</td></tr>
@@ -391,6 +395,10 @@ function renderLoad() {
     <button class="btn primary" data-act="approve">${st.approved ? "Settings approved ✓ — go to Organize" : "Approve settings and organize samples"}</button>
   </div></div>`;
   $("#ap-level").onchange = e => { st.level = e.target.value; persist(); refresh(); };
+  if ($("#ap-loc")) $("#ap-loc").onchange = e => { const v = Math.min(1, Math.max(0, +e.target.value || 0.75)); st.locCut = v; setLocCut(v);
+    if (st.ph) delete st.ph.locMin;   // the Phospho view starts from the new cutoff again
+    if (ENGINE) fetch("api/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ time: new Date().toISOString(), setting: `Site localization ≥ ${v}` }) }).catch(() => { });
+    persist(); refresh(); };
   $("#ap-q").onchange = e => { st.qthr = +e.target.value; $("#qthr").value = st.qthr; persist(); refresh(); };
 }
 

@@ -14,7 +14,7 @@ if (ENGINE && PR.site) try { const j = await (await fetch("api/phospho", { cache
   if (!j.running && j.made && (!PHR || !PHR.made || j.made.slice(0, 16) >= PHR.made.slice(0, 16))) { const t = await fetch("api/phospho?result=1", { cache: "no-store" }); if (t.ok) PHR = await t.json(); }
   if (j.running) phWatch(); } catch (e) { }
 
-const phDefaults = () => ({ localized: true, locMin: 0.75, hits: "calls", pType: "adjusted", pCut: 0.05, fcCut: 1.5, klRank: 15, klFdr: 0.1, motifMin: 20, motifSig: 1e-6 });
+const phDefaults = () => ({ localized: true, locMin: LOC_CUT, hits: "calls", pType: "adjusted", pCut: 0.05, fcCut: 1.5, klRank: 15, klFdr: 0.1, motifMin: 20, motifSig: 1e-6 });
 const phS = () => ({ ...phDefaults(), ...(st.ph || {}) });
 const phSig = () => JSON.stringify([st.proc.filter, st.proc.norm, st.proc.impute, st.proc.rollup, st.proc.stats]);
 
