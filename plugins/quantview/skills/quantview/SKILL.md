@@ -136,7 +136,8 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   recommendations. Labels go through ROW (one / many / Many / rollTo) and rowName(q) (gene + site + modified sequence +
   localization): Process metrics, CV / precursors-per plots and the metrics (rowUse) count phosphopeptides only; Compare table,
   tooltips, panel (precursors of the peptide, no peptide plot), heatmap, Venn say phosphopeptide; LEVELS = Peptides (modified /
-  stripped sequence); Publish has no Peptide data tab or ppep sheet, methods "Phosphopeptide quantities".
+  stripped sequence); Publish has no Peptide data tab or ppep sheet, methods "Phosphopeptide quantities". The step is named "Roll up to
+  peptides" (STEPS; card "4. Roll up to peptides (peptide-centric)") in the log, Publish settings and Export.
   The Phospho view POSTs /api/phospho {settings, peps (tested phosphopeptides: id, acc, gene, site, loc), comps (per applied
   comparison the tested phosphopeptides' fc, p, padj, call)}; the job makes the sites (one per site, most significant peptide),
   UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library (Python with

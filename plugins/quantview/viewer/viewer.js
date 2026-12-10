@@ -963,7 +963,7 @@ function recommend(step) {
   const RE = ENGINE || PROC.readOnly;   // R results (live or saved): the R recommendations apply
   if (step === "impute") return RE ? { text: `limpa: no imputation. ${bench} Perseus (down-shift 1.8 SD, width 0.3 SD) is the best imputation if you want filled-in values.` + (r && p.impute.method !== "limpa" ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "limpa" }
     : { text: `Perseus (down-shift 1.8 SD, width 0.3 SD). ${bench} limpa needs the R engine: open this file with <code>python3 -m quantview serve</code>.` + (r ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "perseus" };
-  if (step === "rollup" && PHOS) return { text: `Sum of each phosphopeptide's precursors (its charge states). A phosphopeptide analysis stays at the peptide level, so there is no protein rollup.`, ok: p.rollup.method === "sum" };
+  if (step === "rollup" && PHOS) return { text: `Sum of each phosphopeptide's precursors (its charge states). A phospho file is a peptide-centric analysis: the rows stay peptides, with no protein rollup.`, ok: p.rollup.method === "sum" };
   if (step === "impute" && PHOS) return { text: `Perseus (down-shift 1.8 SD, width 0.3 SD). ${bench} limpa is not offered here: its DPC-Quant rollup estimates proteins, and a phosphopeptide analysis stays at the peptide level.` + (r ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "perseus" };
   if (step === "rollup") return RE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
     : { text: `Sum of the precursors. On 11488 it gave slightly lower CVs than MaxLFQ; MaxLFQ is the better choice when samples differ a lot in which precursors they measure.`, ok: p.rollup.method === "sum" };
@@ -978,7 +978,8 @@ function recommend(step) {
    chain because the steps are coupled (limpa in Impute also sets the roll up and the test). */
 const pdraft = () => st.pdraft || JSON.parse(JSON.stringify(st.proc));
 const pending = step => !!st.pdraft && JSON.stringify(st.pdraft[step]) !== JSON.stringify(st.proc[step]);
-const STEPS = { filter: "Filter", norm: "Normalize", impute: "Impute", rollup: "Roll up", stats: "Statistics" };
+// phospho file (user, 2026-12-10): the roll up is to peptides, a peptide-centric analysis
+const STEPS = { filter: "Filter", norm: "Normalize", impute: "Impute", rollup: PHOS ? "Roll up to peptides" : "Roll up", stats: "Statistics" };
 const anyPending = () => Object.keys(STEPS).some(pending);
 function editProc(fn) { const d = pdraft(); fn(d); stampNorm(d); st.pdraft = JSON.stringify(d) === JSON.stringify(st.proc) ? null : d; persist(); render(); }
 function applyProc() { if (st.pdraft) { st.proc = st.pdraft; st.pdraft = null; persist(); procRun(); render(); } }
@@ -1124,7 +1125,7 @@ function renderProcess() {
       ${p.impute.method === "qrilc" && !ENGINE ? `<label></label><span class="ev">Offline: draws by inversion of the fitted truncated normal; R's QRILC (the engine) uses a Gibbs sampler, so single values differ.</span>` : ""}
       ${p.impute.method === "limpa" ? `<label></label><span class="ev">Nothing is filled in. limpa fits a detection probability curve (how likely a precursor is seen at a given intensity) and uses it in the rollup and the test. Sets the rollup to DPC-Quant and the test to dpcDE.</span>` : ""}</div>
       <button class="btn" data-act="bench:impute">Compare all methods</button> <span class="ev">${PROC.benchBusy === "impute" ? "running…" : ""}</span>${applyBar("impute")}`),
-    stepCard("rollup", `4. Roll up to ${ROW.rollTo}`, esc(ROLLS[p.rollup.method]) + notApplied("rollup"), `
+    stepCard("rollup", `4. Roll up to ${ROW.rollTo}${PHOS ? " (peptide-centric)" : ""}`, esc(ROLLS[p.rollup.method]) + notApplied("rollup"), `
       <div class="fgrid"><label>Method</label><span>${PHOS ? `${ROLLS.sum} <span class="ev">(a phosphopeptide analysis sums each peptide's precursors; no protein rollup)</span>` : sel("rollup.method", ROLLS, p.rollup.method)}</span>
       ${p.rollup.method === "topn" ? `<label>N</label><span>${num("rollup.topn", p.rollup.topn)}</span>` : ""}
       ${p.rollup.method === "maxlfq" ? `<label>Scale</label><span>${chk("rollup.maxlfqScale", p.rollup.maxlfqScale)} to the summed intensity</span>` : ""}</div>
@@ -1166,7 +1167,7 @@ function renderProcess() {
 function procPlots(box, r, A) {
   const k = INPUT.m, cols = INPUT.cols, lab = a => sLabel(cols[a]), col = a => sColor(cols[a]);
   const W = BIG ? BIG.w : Math.max(380, Math.floor(((box.closest(".tabbody") || box).clientWidth - 46) / 2));
-  const titles = { filter: "Filter: rows left after each step, intensities and the cutoffs", norm: "Normalize: before and after", impute: "Impute: measured and imputed values", rollup: `Roll up: ${PHOS ? "phosphopeptide" : "protein"}-level precision`, stats: "Statistics: the comparison" };
+  const titles = { filter: "Filter: rows left after each step, intensities and the cutoffs", norm: "Normalize: before and after", impute: "Impute: measured and imputed values", rollup: PHOS ? "Roll up to peptides (peptide-centric): phosphopeptide-level precision" : "Roll up: protein-level precision", stats: "Statistics: the comparison" };
   $("#procplots-title").textContent = titles[st.procStep];
   const boxesOf = (Mx, rows) => Array.from({ length: k }, (_, a) => { const v = []; for (let i = 0; i < rows; i++) { const x = Mx[i * k + a]; if (x === x) v.push(x); } const b = QS.boxStats(v);
     return { label: lab(a), color: col(a), stats: b, tip: b ? `<b>${esc(lab(a))}</b><br>median ${fmt(b.q2)}<br>n = ${b.n.toLocaleString()}` : "" }; });
