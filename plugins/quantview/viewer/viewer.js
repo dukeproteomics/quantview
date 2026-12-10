@@ -98,7 +98,7 @@ function designChanged() {
 let stateTimer = null;
 function persist() {
   st.savedAt = Date.now();
-  const keep = { level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, pp: st.pp, pubTab: st.pubTab, scX: st.scX, scY: st.scY, stage: st.stage, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
+  const keep = { level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, pp: st.pp, pubTab: st.pubTab, scX: st.scX, scY: st.scY, stage: st.stage, pw: st.pw, pwTab: st.pwTab, pwComp: st.pwComp, pwOnt: st.pwOnt, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
   try { localStorage.setItem(KEY, JSON.stringify(keep)); } catch (e) { }
   if (ENGINE) { clearTimeout(stateTimer); stateTimer = setTimeout(() => fetch("api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(keep) })
     .catch(e => console.error("settings not saved next to the file", e)), 400); }
@@ -258,7 +258,7 @@ function action(a, el) {
     "contam-list": () => contamDialog(), "help": helpDialog, "glossary": glossaryDialog, "about": aboutDialog,
   })[a]?.();
 }
-const TITLES = { load: "Load Data", organize: "Organize", qc: "Quality Control", process: "Process", compare: "Compare", publish: "Publish" };
+const TITLES = { load: "Load Data", organize: "Organize", qc: "Quality Control", process: "Process", compare: "Compare", pathway: "Pathway", publish: "Publish" };
 function hash() { history.replaceState(null, "", `#view=${st.view}${st.view === "qc" ? "&tab=" + st.tab : ""}&level=${st.level}`); }
 function show(v) {
   st.view = v; hash();
@@ -275,7 +275,7 @@ function render() {
   $("#legend").innerHTML = st.design.groups.filter(g => st.design.samples.some(s => s.group === g.name && s.include))
     .map(g => `<span><i class="swatch" style="background:${g.color}"></i>${esc(g.name)}</span>`).join("");
   dashboard(); POPN = 0;
-  ({ load: renderLoad, organize: renderOrganize, qc: renderQC, process: renderProcess, compare: renderCompare, publish: renderPublish })[st.view]();
+  ({ load: renderLoad, organize: renderOrganize, qc: renderQC, process: renderProcess, compare: renderCompare, pathway: renderPathway, publish: renderPublish })[st.view]();
   popDone(); bindZooms();
   $("#statusbar").textContent = `${D.meta.name} · ${D.meta.format} · ${D.meta.level}-level report · ${C.inc.length} of ${m} samples included · ` +
     `${LEVELS[st.level].toLowerCase()} shown, ${st.stage === "proc" && PROC.res ? "processed values (" + esc(NORMS[PROC.res.params.norm.method]) + ", " + esc(IMPS[PROC.res.params.impute.method]) + ", " + esc(ROLLS[PROC.res.params.rollup.method]) + ")" : "raw values"} · ` +
@@ -802,7 +802,7 @@ function onResult(e) {
   if (d.tag === "A") { if (PROC.pin) PROC.pin.res = r; }
   else { if (d.id !== PROC.latest) return; PROC.res = r; PROC.busy = false; logRun(r); }
   if (st.stage === "proc" && d.tag !== "A") recalc();
-  if (st.view === "process" || st.view === "compare" || st.view === "publish" || (st.view === "qc" && st.stage === "proc")) render(); else dashboard();
+  if (st.view === "process" || st.view === "compare" || st.view === "pathway" || st.view === "publish" || (st.view === "qc" && st.stage === "proc")) render(); else dashboard();
 }
 /* ---------- checks on every applied run (user, 2026-12-09: "the code does the heavy lifting, Claude monitors"): shown under the
    effect strip and, with the engine, appended to <file>.log.jsonl next to the .html, which Claude reads while the analyst works ---------- */
@@ -1398,6 +1398,7 @@ function glossaryDialog() {
 function aboutDialog() { modal("About QuantView", `<p>QuantView ${esc(D.meta.version)} · built ${esc(D.meta.built)} from ${esc(D.meta.report)}.</p><p>A Scaffold-style viewer for quantitative DIA proteomics, Duke Proteomics.</p>`); }
 
 /*COMPARE*/
+/*PATHWAY*/
 /*PUBLISH*/
 window.addEventListener("resize", () => { clearTimeout(window._rs); window._rs = setTimeout(render, 150); });
 recalc();

@@ -51,6 +51,8 @@ function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
   { const all = cols.map((_, a) => a);
     out.push({ id: "det", h: "Detected_Imputed", num: false, get: i => detStr(r, i, all), tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed or modelled (DPDP's Detected_Imputed)" }); }
+  { const sb = pwSlimBy(), o = st.pubGO || "BP";   // Scaffold's GO annotation columns, from the Pathway run (GO slim)
+    if (sb) out.push({ id: "go", h: `GO slim (${o})`, num: false, get: i => (sb[o].get(rows[i]) || []).join("; "), tip: "the protein's GO slim categories (GO Consortium generic slim, from the Pathway run); choose the ontology and filter by a category above the table" }); }
   if (st.pubSamples !== false) cols.forEach((j, a) => out.push({ id: "s" + a, h: sLabel(j), num: true, color: sColor(j), get: i => { const x = M[i * mm + a]; return x === x ? (lin ? 2 ** x : x) : NaN; },
     fmt: v => v !== v ? "" : lin ? Math.round(v).toLocaleString() : fmt(v, 2), tip: `${esc(sGroup(j).name)}; ${lin ? "intensity" : "log2"}, processed${r.meas ? "; grey = no measured precursor" : ""}`, meas: a }));
   pubComps(r).forEach(({ cp, k, c }) => { const n = compName(cp);
@@ -64,8 +66,10 @@ function pubData(box, r) {
   const rows = r.prot.rows, n = rows.length, stars = starred(), comps = pubComps(r), C2 = pubCols(r);
   const f = st.pubFilter || "all", q = (st.pubQ || "").toLowerCase().trim();
   const anyCall = i => comps.some(({ c }) => c.call[i]);
+  const sb = pwSlimBy(), gont = st.pubGO || "BP", gterm = sb && st.pubGOf ? PA(PWR.slim_all[gont]).find(t => t.term === st.pubGOf) : null, gset = gterm ? new Set(PA(gterm.members)) : null;
   let idx = [];
   for (let i = 0; i < n; i++) { const pi = rows[i], p = P[pi];
+    if (gset && !gset.has(pi)) continue;
     if (f === "called" && !anyCall(i)) continue; if (f === "starred" && !stars.has(pi)) continue;
     if (f === "added" && !addedWhy(pi)) continue; if (f === "noadded" && addedWhy(pi)) continue;
     if (q && !`${p.acc} ${p.g} ${p.gene} ${p.n} ${p.desc} ${p.org}`.toLowerCase().includes(q)) continue;
@@ -88,6 +92,8 @@ function pubData(box, r) {
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:4px 10px">
         <input id="pubq" placeholder="Search accession, gene, description, organism" value="${esc(st.pubQ || "")}" style="width:300px">
         <select id="pubf">${fl.map(([k, l]) => `<option value="${k}" ${k === f ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${sb ? `<select id="pubgo" data-tip="GO slim ontology of the GO column and the filter (from the Pathway run)">${[["BP", "GO process"], ["MF", "GO function"], ["CC", "GO component"]].map(([k, l]) => `<option value="${k}" ${k === gont ? "selected" : ""}>${l}</option>`).join("")}</select>
+          <select id="pubgof" style="max-width:220px"><option value="">every GO category</option>${PA(PWR.slim_all[gont]).slice().sort((a, b) => a.name.localeCompare(b.name)).map(t => `<option value="${t.term}" ${t.term === st.pubGOf ? "selected" : ""}>${esc(t.name)} (${PA(t.members).length})</option>`).join("")}</select>` : ""}
         <label><input type="checkbox" id="pubs" ${st.pubSamples !== false ? "checked" : ""}> sample values</label>
         <select id="pubsc"><option value="log2">log2</option><option value="int" ${st.pubScale === "int" ? "selected" : ""}>intensity</option></select>
         <span class="ev">${idx.length.toLocaleString()} rows${idx.length > PER ? ` · page ${pg + 1} of ${pages}` : ""}</span>
@@ -98,6 +104,7 @@ function pubData(box, r) {
   const re = () => { st.pubPage = 0; persist(); render(); };
   $("#pubq").oninput = e => { clearTimeout(pubData.t); pubData.t = setTimeout(() => { st.pubQ = e.target.value; re(); const el = $("#pubq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300); };
   $("#pubf").onchange = e => { st.pubFilter = e.target.value; re(); };
+  if ($("#pubgo")) { $("#pubgo").onchange = e => { st.pubGO = e.target.value; st.pubGOf = ""; re(); }; $("#pubgof").onchange = e => { st.pubGOf = e.target.value; re(); }; }
   $("#pubs").onchange = e => { st.pubSamples = e.target.checked; re(); };
   $("#pubsc").onchange = e => { st.pubScale = e.target.value; re(); };
   $$("[data-ppg]", box).forEach(b => b.onclick = () => { st.pubPage = pg + +b.dataset.ppg; render(); });
@@ -195,6 +202,7 @@ function methodsText(r) {
   if (comps.length) out.push(`Statistics. Groups were compared with ${test}; p-values were adjusted for multiple testing with the Benjamini-Hochberg method. A protein was tested when it was measured in at least ${Math.round(100 * s.mf)}% of the samples on at least one side (missing factor ${s.mf}), and called changed at a fold change of at least ${s.fc} and ${s.adj ? "a BH-adjusted" : "a"} p-value of at most ${s.p}. ` +
     comps.map(({ cp, c }) => { const sz = side => cols.filter(j => [].concat(side).includes(sGroup(j).name)).length;
       return `${compName(cp)} (${sz(cp.num)} v ${sz(cp.den)} samples): ${c.tested.toLocaleString()} tested, ${c.up.toLocaleString()} higher and ${c.down.toLocaleString()} lower in ${[].concat(cp.num).join("+")}`; }).join("; ") + ".");
+  if (PWR) out.push(pwMethods());
   out.push(`Software. Processed with QuantView ${D.meta.version}${ENGINE && !r.saved ? ` and its R engine (R ${ENGINE.r}; ${Object.entries(ENGINE.packages).map(([k, v]) => `${k} ${v}`).join(", ")})` : r.saved ? " (R engine results saved into the file)" : " (in-browser processing)"}.`);
   return out;
 }
@@ -291,6 +299,7 @@ function exportSheets(r, want) {
     sheets.push({ name: nm, cols: [...pinfo(rows), Nm("Precursors", r.prot.np, "i"), detCol(as), ...as.map(a => Nm(sLabel(cols[a]) + unit, rows.map((_, i) => val(M[i * mm + a])), it)),
       Nm(`${nm}_FC`, ok(c.fc)), Nm(`${nm}_log2FC`, ok(Array.from(c.fc, f => f > 0 ? Math.log2(f) : -Math.log2(-f)))), Nm(`${nm}_pval`, ok(c.p), "p"), Nm(`${nm}_adjpval`, ok(c.padj), "p"),
       Nm(`${nm}_MF`, c.mf), Nm(`${nm}_CV_N`, c.cvN), Nm(`${nm}_CV_D`, c.cvD), S_(`${nm}_Stats`, Array.from(c.call, x => x > 0 ? "Up" : x < 0 ? "Down" : ""))] }); });
+  if (want.pw && PWR) sheets.push(...pwSheets(S_, Nm));   // Pathway (STRING, GSEA, topGO, GO slim, network)
   if (want.params) {
     const p = st.proc, kv = [];
     const walk = (pre, o) => Object.entries(o).forEach(([k, v]) => v && typeof v === "object" && !Array.isArray(v) ? walk(pre + k + ".", v) : kv.push([pre + k, typeof v === "object" ? JSON.stringify(v) : String(v)]));
@@ -306,7 +315,7 @@ function tsv(sheet) {
   return lines.join("\n");
 }
 function pubExport(box, r) {
-  const W = { prec: true, pep: true, final: true, ppep: true, comps: true, params: true, ...(st.expWant || {}) }, comps = pubComps(r);
+  const W = { prec: true, pep: true, final: true, ppep: true, comps: true, pw: true, params: true, ...(st.expWant || {}) }, comps = pubComps(r);
   const notAcc = Object.keys(STEPS).filter(k => !isAccepted(k));
   const ck = (k, l, tip) => `<label style="display:block;margin:3px 0" ${tip ? `data-tip="${esc(tip)}"` : ""}><input type="checkbox" data-ew="${k}" ${W[k] ? "checked" : ""}> ${l}</label>`;
   box.innerHTML = `<div class="card" style="max-width:820px"><h4>Export</h4><div style="padding:8px 14px">
@@ -318,6 +327,7 @@ function pubExport(box, r) {
     ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} protein groups, group CVs)`)}
     ${ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
+    ${PWR ? ck("pw", `Pathway (${esc(PWR.made)}, STRING ${esc(PWR.string?.version)}): About, and per comparison the Up / Down terms, GSEA, GO topGO, GO slim and the network proteins (as DPDP's Pathway_STRING workbook)`) : `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Pathway: not run yet (Pathway view)</label>`}
     ${ck("params", "Parameters and methods text")}
     <p>Protein values as <select id="expsc"><option value="int">intensity (as DPDP)</option><option value="log2" ${st.expScale === "log2" ? "selected" : ""}>log2</option></select></p>
     <p>${ENGINE ? `<button class="btn primary" id="expx">Write the Excel file</button> <span class="ev">next to the .html, and downloaded here</span>`
@@ -325,14 +335,14 @@ function pubExport(box, r) {
     <div id="expmsg" class="small"></div>
     <p style="border-top:1px solid #ddd;padding-top:8px"><b>Also</b>: <button class="btn" data-act="pub-session">Download session file</button> <button class="btn" id="expm">Methods text (.txt)</button>
       ${ENGINE ? `<button class="btn" data-act="save-results" title="Write these results, their settings and the design into the .html file, so anyone who opens it sees them without the engine">Save results into the file</button>` : ""}</p></div></div>`;
-  $$("[data-ew]", box).forEach(c => c.onchange = () => { st.expWant = { ...W, [c.dataset.ew]: c.checked }; persist(); });
+  $$("[data-ew]", box).forEach(c => c.onchange = () => { st.expWant = { ...W, ...(st.expWant || {}), [c.dataset.ew]: c.checked }; persist(); });   // on top of the earlier ticks, not the ones drawn
   $("#expsc").onchange = e => { st.expScale = e.target.value; persist(); };
   $("#expm").onclick = () => download(`${D.meta.name}_methods.txt`, methodsText(r).join("\n\n"), "text/plain");
   const msg = t => { $("#expmsg").innerHTML = t; };
-  if ($("#expt")) $("#expt").onclick = () => { const sh = exportSheets(r, W); sh.forEach((s, z) => setTimeout(() => download(`${D.meta.name}_${s.name.replace(/\W+/g, "_")}.tsv`, tsv(s), "text/tab-separated-values"), z * 400)); msg(`${sh.length} files downloaded.`); };
+  if ($("#expt")) $("#expt").onclick = () => { const sh = exportSheets(r, { ...W, ...(st.expWant || {}) }); sh.forEach((s, z) => setTimeout(() => download(`${D.meta.name}_${s.name.replace(/\W+/g, "_")}.tsv`, tsv(s), "text/tab-separated-values"), z * 400)); msg(`${sh.length} files downloaded.`); };
   if ($("#expx")) $("#expx").onclick = async () => {
     msg("Collecting the tables…"); await new Promise(res => setTimeout(res, 30));
-    try { const sh = exportSheets(r, W), t0 = performance.now(); msg(`Writing ${sh.length} sheets in R…`);
+    try { const sh = exportSheets(r, { ...W, ...(st.expWant || {}) }), t0 = performance.now(); msg(`Writing ${sh.length} sheets in R…`);
       const res = await fetch("api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: D.meta.name, sheets: sh }) });
       const j = await res.json(); if (!res.ok) throw new Error(j.error || res.statusText);
       msg(`Wrote <b>${esc(j.file)}</b> (${fmt(j.size / 1e6, 1)} MB, ${fmt((performance.now() - t0) / 1000, 1)} s) next to the .html: ${esc(j.path)}`);

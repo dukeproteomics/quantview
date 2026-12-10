@@ -54,3 +54,13 @@
 - Desktop-app chrome: title bar, menus, threshold toolbar, left icon nav, blue counts dashboard, dense linked panes, info panels.
 - One self-contained HTML; all data inside; client-side recalc() on every threshold change (instant). Vanilla JS, own SVG charts
   (no Plotly, no framework), deep links (#view=...&acc=...&tab=...), CSV exports, help + glossary dialogs.
+
+## Post-analysis in the manuals (read 2026-12-09, for the Pathway view)
+- Scaffold DIA / Q+S: GO annotations from a GOA database shown as coloured dots in extra protein-table columns (high-level terms;
+  closed circle = curated evidence, open = computational), a GO filter in the control bar, "Apply GO terms" per taxonomy; Q+'s
+  Quantitative Clustering column (up / down per category at |mean log2 ratio| > 0.5). No enrichment test, no pathways or networks.
+  QuantView: GO slim column + GO category filter in Publish > Final data (from STRING's annotation; it has no evidence codes, so no
+  open / closed circles).
+- Scaffold DIA: two-factor ANOVA (primary, secondary, interaction effect) with an interaction chart: a statistics idea, not built.
+- Perseus 1.5 tutorial: filter, log, t-test, volcano only; no annotation enrichment in this tutorial.
+- Everything else (STRING ORA, network, GSEA, topGO, GO slim) comes from DPDP's Step 11, chosen with the user on 2026-11-13.

@@ -103,6 +103,22 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   protein, of called / starred proteins, added material), sort, 100 per page, grey = no measured precursor, a row opens its
   protein view; pops out (st.pop = "pub:pep"). Counted in the browser from r.keep / r.Lf, so R and offline agree.
 - Publish: the Final data table pops out with its protein view (st.pop = "pub:data"); search, filter, sort, star and paging work there.
+- Pathway (viewer/pathway.js at the PATHWAY marker; engine/pathway.R, copied from DPDP pipeline/string_api.R + steps/11_pathway.R;
+  user 2026-12-09: "stringDB is very important"): per applied comparison, Up and Down separately against the proteins tested in it:
+  STRING over-representation (GO, KEGG, Reactome, WikiPathways, keywords, STRING clusters; options as DPDP's options/11_pathway.R),
+  the STRING network of the hits (<= netMax by p; Louvain clusters with their top terms; box zoom; link to string-db.org), GSEA
+  (fgsea, sign(FC) x -log10 p; eps 1e-10, not DPDP's 0, which ran past 16 min on 11504), topGO weight01 with GOSemSim groups, the
+  GO slim profile, an overview across comparisons, and a drill-down of any term / cluster (volcano with box zoom, z-score heatmap,
+  member table, protein view). Pop-out: st.pop = "pw". Only accessions go to STRING. Runs as a callr job (POST /api/pathway; the
+  page polls GET /api/pathway; Stop cancels); job stdout/stderr go to files (an unread pipe blocked fgsea's progress bar). Result:
+  <file>.pathway.json and the block qn-pathway in the file (kept by rebuilds), so it opens offline. Caches (STRING ids incl.
+  unmapped, the species' annotation file, GO slim) in tools::R_user_dir("quantview", "cache"). STRING's keyword annotation online
+  is richer than its download file, so keyword (and KEGG) term members are the hits only ("partial"). Organism detected from the
+  protein groups each time (st.pw keeps only what the analyst changed). 11504 55Ex v 51C: 189 s; Down = mitochondrion / transit
+  peptide, Up = phosphoprotein / cytosol / stress granule; 887 GSEA sets at FDR 0.05.
+  Publish: Excel sheets Pathway About, C<n> Up / Down / GSEA / GO topGO / GO slim / network (export option pw); a Pathway paragraph
+  in the methods; the Final data table gets a GO slim column and a GO category filter (Scaffold's GO columns and GO filter).
+  Not built: DPDP's Step 12 phospho (Kinase Library, logos, motif-x) needs site-level comparisons, which QuantView doesn't make yet.
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
   sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),
   Methods (text written from the applied settings and the result; copy / .txt), Settings (tree of every step with its Accept

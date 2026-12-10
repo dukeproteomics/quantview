@@ -17,6 +17,9 @@
 #                      <file>.state.json next to the .html, so a reload, another browser or a rebuild of the file keeps them
 #   POST /api/export   {name, sheets: [{name, cols: [{h, t: s|f|i|p, v: [...]}]}]} -> <name>_QuantView_<time>.xlsx next to the .html
 #                      (openxlsx; laid out like the DPDP app's Final stats workbook); GET /api/export?f=<file> downloads it
+#   POST /api/pathway  {settings, prot, comps} -> starts the Pathway run (engine/pathway.R: STRING, GSEA, topGO, GO slim) as a background
+#                      job; GET /api/pathway -> {running, progress, error, made}; GET /api/pathway?result=1 -> the result JSON. The
+#                      result is written to <file>.pathway.json and into the file (block qn-pathway), so it opens without the engine
 #   POST /api/design   {design, cols, contam} -> the analyst's groups, names, labels (Organize) and contaminant list, written at once
 #                      into setup.json, the sample sheet (.xlsx) and the file itself (block qn-design), so a reload, another
 #                      browser or a rebuild keeps them (engine/start.R save_design)
@@ -45,14 +48,14 @@ read_body <- function(req) { inp <- req$rook.input; inp$rewind(); inp$read() }
 
 RESULTS_TAG <- '<script type="application/octet-stream" id="qn-results">'
 # write the result into the served file: zlib-compressed, base64, just before the data blocks; atomic (temp file + rename)
-save_into_html <- function(body) {
+save_into_html <- function(body, tag = RESULTS_TAG) {
   html <- readChar(html_path, file.info(html_path)$size, useBytes = TRUE)
-  s <- regexpr(RESULTS_TAG, html, fixed = TRUE)
+  s <- regexpr(tag, html, fixed = TRUE)
   if (s > 0) { rest <- substring(html, s); e <- regexpr("</script>", rest, fixed = TRUE)
     html <- paste0(substring(html, 1, s - 1), substring(rest, e + nchar("</script>") + 1)) }   # drop the earlier save (and its newline)
   anchor <- regexpr('<script type="application/octet-stream" id="qn-data">', html, fixed = TRUE)
   if (anchor < 0) stop("this file has no QuantView data block")
-  block <- paste0(RESULTS_TAG, jsonlite::base64_enc(memCompress(body, "gzip")), "</script>\n")
+  block <- paste0(tag, jsonlite::base64_enc(memCompress(body, "gzip")), "</script>\n")
   html <- paste0(substring(html, 1, anchor - 1), block, substring(html, anchor))
   tmp <- paste0(html_path, ".saving"); con <- file(tmp, "wb"); writeChar(html, con, eos = NULL, useBytes = TRUE); close(con)
   if (!file.rename(tmp, html_path)) stop("could not replace ", html_path)
@@ -101,6 +104,34 @@ write_export <- function(q) {   # the Publish workbook (DPDP stats_Final_Excel_b
 }
 state_path <- function() sub("\\.html$", ".state.json", html_path)   # the viewer settings (/api/state)
 
+# Pathway: one background job at a time (callr), its progress in a file; the result beside the file and inside it
+PW <- new.env(); PW$job <- NULL; PW$error <- NULL; PW$started <- NULL
+pathway_path <- function() sub("\\.html$", ".pathway.json", html_path)
+PATHWAY_TAG <- '<script type="application/octet-stream" id="qn-pathway">'
+pathway_start <- function(q) {
+  prog <- tempfile("qv_pathway_", fileext = ".txt"); writeLines("Starting", prog)
+  saveRDS(q, paste0(prog, ".input.rds"))   # the job's input, to rerun a failed or slow run by hand
+  PW$prog <- prog; PW$error <- NULL; PW$started <- Sys.time()
+  PW$job <- callr::r_bg(function(src, q, cache, out, prog) {
+    source(src)
+    say <- function(msg) cat(format(Sys.time(), "%H:%M:%S "), msg, "\n", sep = "", file = prog, append = TRUE)
+    res <- qv_pathway(q, cache, say)
+    txt <- as.character(jsonlite::toJSON(res, auto_unbox = TRUE, digits = NA, na = "null", null = "null"))
+    tmp <- paste0(out, ".part"); writeLines(txt, tmp, useBytes = TRUE); file.rename(tmp, out); say("Done"); TRUE
+  }, args = list(src = file.path(here, "pathway.R"), q = q, cache = tools::R_user_dir("quantview", "cache"), out = pathway_path(), prog = prog),
+  supervise = TRUE, stdout = paste0(prog, ".out"), stderr = paste0(prog, ".err"))   # to files: an unread pipe fills up (fgsea's progress bar) and blocks the job
+}
+pathway_check <- function() {   # called on every status request: a finished job's result goes into the file
+  j <- PW$job; if (is.null(j) || j$is_alive()) return(invisible())
+  PW$job <- NULL
+  r <- tryCatch(j$get_result(), error = function(e) e)
+  if (inherits(r, "error")) { PW$error <- conditionMessage(r$parent %||% r); log_line("pathway failed: ", PW$error); return(invisible()) }
+  txt <- readChar(pathway_path(), file.info(pathway_path())$size, useBytes = TRUE)
+  size <- tryCatch(save_into_html(charToRaw(txt), PATHWAY_TAG), error = function(e) e)
+  if (inherits(size, "error")) PW$error <- paste("saved beside the file, but not into it:", conditionMessage(size))
+  log_line(sprintf("pathway done in %.0f s; saved into %s", as.numeric(Sys.time() - PW$started, units = "secs"), basename(html_path)))
+}
+
 handle <- function(req) {
   if (!(req$HTTP_HOST %in% allowed_hosts)) return(jresp(403L, list(error = "wrong host")))
   path <- req$PATH_INFO; method <- req$REQUEST_METHOD
@@ -147,6 +178,27 @@ handle <- function(req) {
     if (!is.null(r$error)) { log_line("export failed: ", r$error); return(jresp(500L, r)) }
     log_line(sprintf("export: %s (%d sheets, %.1f MB, %.1f s)", r$file, length(q$sheets), r$size / 1e6, as.numeric(Sys.time() - t0, units = "secs")))
     return(jresp(200L, r))
+  }
+  if (path == "/api/pathway") {
+    if (method == "POST") {
+      q <- fromJSON(rawToChar(read_body(req)), simplifyVector = TRUE, simplifyDataFrame = FALSE, simplifyMatrix = FALSE)
+      if (isTRUE(q$cancel)) { if (!is.null(PW$job)) { PW$job$kill(); PW$job <- NULL; PW$error <- "stopped by the analyst"; log_line("pathway stopped") }
+        return(jresp(200L, list(ok = TRUE))) }
+      if (!is.null(PW$job) && PW$job$is_alive()) return(jresp(409L, list(error = "a Pathway run is already going")))
+      r <- tryCatch({ pathway_start(q); TRUE }, error = function(e) e)
+      if (inherits(r, "error")) return(jresp(500L, list(error = conditionMessage(r))))
+      log_line(sprintf("pathway started: %d comparisons, %d proteins", length(q$comps), length(q$prot$pi)))
+      return(jresp(200L, list(ok = TRUE)))
+    }
+    pathway_check()
+    if (grepl("result=1", req$QUERY_STRING %||% "")) {
+      f <- pathway_path(); if (!file.exists(f)) return(jresp(404L, list(error = "no Pathway result")))
+      return(resp(200L, readBin(f, "raw", file.info(f)$size)))
+    }
+    pl <- if (!is.null(PW$prog) && file.exists(PW$prog)) readLines(PW$prog, warn = FALSE) else character(0)
+    made <- if (file.exists(pathway_path())) format(file.info(pathway_path())$mtime, "%Y-%m-%d %H:%M:%S") else NULL
+    return(jresp(200L, list(running = !is.null(PW$job), progress = as.list(tail(pl, 30)), error = PW$error, made = made,
+                            seconds = if (!is.null(PW$started)) round(as.numeric(Sys.time() - PW$started, units = "secs")) else NULL)))
   }
   if (path == "/api/state") {   # the viewer's settings, kept beside the file
     sp <- state_path()

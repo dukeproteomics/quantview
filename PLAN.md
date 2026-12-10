@@ -7,6 +7,7 @@ See docs/DESIGN.md for the design and the user's decisions; docs/manual_findings
 | 1 | Skeleton: builder (`python3 -m quantview new / build`), data packing, viewer chrome; Load, Organize, QC views on 11488 | first version built 2026-12-08, waiting for user review |
 | 2 | Live processing chain (filter, normalize, impute, rollup) in a worker; before/after; downstream-effect strip; A/B compare | first version built 2026-12-08, waiting for user review |
 | 3 | Comparisons, tests, volcano / scatter / heatmap / Venn, protein view | built 2026-12-09 (scatter added the same day), waiting for user review |
+| 5 | Pathway (DPDP Step 11: STRING ORA, network, GSEA, topGO, GO slim, drill-down; Excel; GO column / filter) | built 2026-12-09, waiting for user review; phospho (Step 12) not yet |
 | 2b | R engine: processing in R (filter, normalize incl. vsn, impute, rollup, stats, limpa), page = interface | built 2026-12-08, waiting for user review |
 | 4 | Peptide / PTM level, Publish, Claude recommendations, LIMS sample sheet, sessions | results saved into the file: built 2026-12-08; Publish (final table, methods, settings, Excel, session file) and the peptide plot built 2026-12-09, waiting for user review |
 
