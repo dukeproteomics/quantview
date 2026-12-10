@@ -277,7 +277,7 @@ function protPanel(el, r, k) {
   // value per sample (processed, log2); not measured = from imputation or the detection model
   const ser = Array.from({ length: m }, (_, a) => a).map(a => { const v = r.prot.M[i * m + a], ms = r.meas[i * m + a];
     return { label: sLabel(cols[a]), color: ms ? sColor(cols[a]) : "#ccc", segs: [{ v: v === v ? v : 0, color: ms ? sColor(cols[a]) : "#d6d6d6" }],
-      tip: `<b>${esc(sLabel(cols[a]))}</b> (${esc(sGroup(cols[a]).name)})<br>log2 ${fmt(v, 2)}${ms ? "" : "<br><i>no measured precursor: the value comes from imputation or the detection model</i>"}` }; });
+      tip: `<b>${esc(sLabel(cols[a]))}</b> (${esc(sGroup(cols[a]).name)})<br>log2 ${fmt(v, 2)}${ms ? `<br>${detCount(r)[i * m + a]} of ${r.prot.np[i]} precursors measured` : "<br><i>no measured precursor: the value comes from imputation or the detection model</i>"}` }; });
   const bars = QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60, ...SZ(m) });
   const pp = pepPlot(r, pi, k, W, big);
   el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>

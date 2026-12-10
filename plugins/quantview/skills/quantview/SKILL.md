@@ -92,6 +92,10 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   Process density, DPC curve and imputed histogram. Box zoom on the PCA scores. Row range on the Compare heatmap (vertical drag,
   st.hmZoom; a drag is not a cell click). bindZooms() runs after every render; double-click or Reset zoom goes back; not saved.
 - Organize: the Samples table (editable in the window too) and the design matrix pop out (st.pop = "org:samples" / "org:dm").
+- Detected_Imputed (DPDP's column; publish.js detCount/detStr): per protein, the measured precursors in each sample after the
+  filters, "n.n.n" in sample order, "-" = none measured (that value is imputed or modelled). In the Final data table, after
+  Precursors on the Normalized Data sheet (all samples) and on each comparison sheet (its own samples, as add_imputed_df), and as
+  "k of n precursors measured" in the protein-view bar tips. Counted in the browser from r.keep / r.Lf, so R and offline agree.
 - Publish: the Final data table pops out with its protein view (st.pop = "pub:data"); search, filter, sort, star and paging work there.
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
   sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),

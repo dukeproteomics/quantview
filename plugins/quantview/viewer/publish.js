@@ -18,12 +18,26 @@ function renderPublish() {
 }
 
 /* ---------- the final data: one row per protein group, its processed values and every comparison ---------- */
+/* Detected_Imputed (as DPDP's reduce_imputed_df / add_detected_column): per protein, the number of measured precursors in each sample
+   after the filters, joined with "." in sample order, "-" = none measured (the value is imputed or modelled). Comparison sheets list
+   only their own samples. Counted from the filtered precursors (r.keep, r.Lf: NaN = not measured), so it works with or without R. */
+function detCount(r) {
+  if (r._det) return r._det;
+  const m = INPUT.m, rows = r.prot.rows, pos = new Int32Array(INPUT.nProt || P.length).fill(-1), c = new Int32Array(rows.length * m);
+  for (let i = 0; i < rows.length; i++) pos[rows[i]] = i;
+  for (let t = 0; t < r.keep.length; t++) { const i = pos[INPUT.prot[r.keep[t]]]; if (i < 0) continue;
+    for (let a = 0; a < m; a++) { const x = r.Lf[t * m + a]; if (x === x) c[i * m + a]++; } }
+  return (r._det = c);
+}
+const detStr = (r, i, as) => { const c = detCount(r), m = INPUT.m; return as.map(a => c[i * m + a] ? String(c[i * m + a]) : "-").join("."); };
 const pubComps = r => (st.proc.stats.comps || []).map((cp, k) => ({ cp, k, c: r.comps?.[k] })).filter(x => x.c);
 function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip}
   const rows = r.prot.rows, M = r.prot.M, mm = INPUT.m, cols = INPUT.cols, lin = st.pubScale === "int", out = [];
   const txt = (id, h, f) => out.push({ id, h, num: false, get: i => f(P[rows[i]]) || "" });
   txt("acc", "Accession", q => q.acc); txt("gene", "Gene", q => q.gene); txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
+  { const all = cols.map((_, a) => a);
+    out.push({ id: "det", h: "Detected_Imputed", num: false, get: i => detStr(r, i, all), tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed or modelled (DPDP's Detected_Imputed)" }); }
   if (st.pubSamples !== false) cols.forEach((j, a) => out.push({ id: "s" + a, h: sLabel(j), num: true, color: sColor(j), get: i => { const x = M[i * mm + a]; return x === x ? (lin ? 2 ** x : x) : NaN; },
     fmt: v => v !== v ? "" : lin ? Math.round(v).toLocaleString() : fmt(v, 2), tip: `${esc(sGroup(j).name)}; ${lin ? "intensity" : "log2"}, processed${r.meas ? "; grey = no measured precursor" : ""}`, meas: a }));
   pubComps(r).forEach(({ cp, k, c }) => { const n = compName(cp);
@@ -186,12 +200,13 @@ function exportSheets(r, want) {
   const gcv = g => { const as = cols.map((j, a) => sGroup(j).name === g ? a : -1).filter(a => a >= 0);
     return rows.map((_, i) => { const x = as.map(a => M[i * mm + a]).filter(v => v === v).map(v => 2 ** v); if (x.length < 2) return NaN;
       const mu = x.reduce((s, v) => s + v, 0) / x.length; return 100 * Math.sqrt(x.reduce((s, v) => s + (v - mu) ** 2, 0) / (x.length - 1)) / mu; }); };
-  if (want.final) sheets.push({ name: "Normalized Data", cols: [...pinfo(rows), Nm("Precursors", r.prot.np, "i"), ...cols.map((j, a) => Nm(sLabel(j) + unit, rows.map((_, i) => val(M[i * mm + a])), it)),
+  const detCol = as => S_("Detected_Imputed", rows.map((_, i) => detStr(r, i, as)));
+  if (want.final) sheets.push({ name: "Normalized Data", cols: [...pinfo(rows), Nm("Precursors", r.prot.np, "i"), detCol(cols.map((_, a) => a)), ...cols.map((j, a) => Nm(sLabel(j) + unit, rows.map((_, i) => val(M[i * mm + a])), it)),
     ...INPUT.groups.map(g => Nm(`${g.name} CV`, gcv(g.name)))] });
   if (want.comps) pubComps(r).forEach(({ cp, c }) => { const nm = compName(cp).replace(/ v /, "_v_").replace(/\s+/g, ""), side = [...[].concat(cp.num), ...[].concat(cp.den)];
     const as = cols.map((j, a) => side.includes(sGroup(j).name) ? a : -1).filter(a => a >= 0), t = Array.from(c.keepMF);
     const ok = (arr) => Array.from(arr, (x, i) => t[i] ? x : NaN);
-    sheets.push({ name: nm, cols: [...pinfo(rows), Nm("Precursors", r.prot.np, "i"), ...as.map(a => Nm(sLabel(cols[a]) + unit, rows.map((_, i) => val(M[i * mm + a])), it)),
+    sheets.push({ name: nm, cols: [...pinfo(rows), Nm("Precursors", r.prot.np, "i"), detCol(as), ...as.map(a => Nm(sLabel(cols[a]) + unit, rows.map((_, i) => val(M[i * mm + a])), it)),
       Nm(`${nm}_FC`, ok(c.fc)), Nm(`${nm}_log2FC`, ok(Array.from(c.fc, f => f > 0 ? Math.log2(f) : -Math.log2(-f)))), Nm(`${nm}_pval`, ok(c.p), "p"), Nm(`${nm}_adjpval`, ok(c.padj), "p"),
       Nm(`${nm}_MF`, c.mf), Nm(`${nm}_CV_N`, c.cvN), Nm(`${nm}_CV_D`, c.cvD), S_(`${nm}_Stats`, Array.from(c.call, x => x > 0 ? "Up" : x < 0 ? "Down" : ""))] }); });
   if (want.params) {
