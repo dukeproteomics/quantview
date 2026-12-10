@@ -98,7 +98,10 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   "k of n precursors measured" in the protein-view bar tips. The Raw Peptide Data sheet has it per peptide too (same rule: measured
   precursors after the filters, so a peptide the filters removed is all "-" even where it has raw values).
 - Normalized Peptide Data sheet (export option ppep), as DPDP's peptide_<norm>: the filtered, normalized, imputed precursors (r.Li)
-  summed per peptide (protein + stripped sequence), with Precursors, Detected_Imputed and Position; after Normalized Data. Counted in the browser from r.keep / r.Lf, so R and offline agree.
+  summed per peptide (protein + stripped sequence; publish.js pepTable, cached on the result), with Precursors, Detected_Imputed and
+  Position; after Normalized Data. The same table is Publish > Peptide data (pubPep): search (sequence too), filter (selected
+  protein, of called / starred proteins, added material), sort, 100 per page, grey = no measured precursor, a row opens its
+  protein view; pops out (st.pop = "pub:pep"). Counted in the browser from r.keep / r.Lf, so R and offline agree.
 - Publish: the Final data table pops out with its protein view (st.pop = "pub:data"); search, filter, sort, star and paging work there.
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
   sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),

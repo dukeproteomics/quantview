@@ -2,7 +2,7 @@
    the methods text written from the settings actually applied, the settings tree with what was accepted, and the exports (Excel through
    the R engine, laid out like the DPDP app's Final_<norm>_stats.xlsx; tab-separated files offline; the session file).
    Spliced into viewer.js by build.py at the PUBLISH marker; shares its state and helpers. ---------- */
-const PUB_TABS = [["data", "Final data"], ["methods", "Methods"], ["settings", "Settings"], ["export", "Export"]];
+const PUB_TABS = [["data", "Final data"], ["pep", "Peptide data"], ["methods", "Methods"], ["settings", "Settings"], ["export", "Export"]];
 
 function renderPublish() {
   const v = $("#view-publish"), r = PROC.res;
@@ -13,8 +13,9 @@ function renderPublish() {
   $$("[data-ptab]", v).forEach(el => el.onclick = () => { st.pubTab = el.dataset.ptab; persist(); render(); });
   let box = $("#pubbody");
   if (st.pop === "pub:data" && st.pubTab === "data" && r) { box.innerHTML = popHere(); box = popBox("Final data"); }   // the table in the big window
+  if (st.pop === "pub:pep" && st.pubTab === "pep" && r) { box.innerHTML = popHere(); box = popBox("Peptide data"); }
   if (!r) { box.innerHTML = `<div class="empty">Computing the chain…</div>`; return; }
-  ({ data: pubData, methods: pubMethods, settings: pubSettings, export: pubExport })[st.pubTab](box, r);
+  ({ data: pubData, pep: pubPep, methods: pubMethods, settings: pubSettings, export: pubExport })[st.pubTab](box, r);
 }
 
 /* ---------- the final data: one row per protein group, its processed values and every comparison ---------- */
@@ -30,6 +31,18 @@ function detCount(r) {
   return (r._det = c);
 }
 const detStr = (r, i, as) => { const c = detCount(r), m = INPUT.m; return as.map(a => c[i * m + a] ? String(c[i * m + a]) : "-").join("."); };
+/* processed peptides, as DPDP's peptide_<norm> (Rollup: precursor_impute_<norm> summed per peptide): the filtered, normalized, imputed
+   precursors (r.Li) summed per peptide (protein + stripped sequence); d = measured precursors per sample (Detected_Imputed). Cached on r;
+   used by the Peptide data table and the Normalized Peptide Data sheet. v = linear sums, 0 = nothing there to sum (limpa, none). */
+function pepTable(r) {
+  if (r._pep) return r._pep;
+  const mm = INPUT.m, key = new Map(), list = [];
+  for (let t = 0; t < r.keep.length; t++) { const ki = r.keep[t], kk = PR.p[ki] + ":" + PR.s[ki]; let e = key.get(kk);
+    if (!e) { e = { p: PR.p[ki], s: PR.s[ki], v: new Float64Array(mm), d: new Int32Array(mm), n: 0 }; key.set(kk, e); list.push(e); }
+    e.n++; for (let a = 0; a < mm; a++) { const x = r.Li[t * mm + a]; if (x === x) e.v[a] += 2 ** x; if (r.Lf[t * mm + a] === r.Lf[t * mm + a]) e.d[a]++; } }
+  list.forEach(e => e.det = Array.from(e.d, c => c ? String(c) : "-").join("."));
+  return (r._pep = list);
+}
 const pubComps = r => (st.proc.stats.comps || []).map((cp, k) => ({ cp, k, c: r.comps?.[k] })).filter(x => x.c);
 function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip}
   const rows = r.prot.rows, M = r.prot.M, mm = INPUT.m, cols = INPUT.cols, lin = st.pubScale === "int", out = [];
@@ -91,6 +104,64 @@ function pubData(box, r) {
   $$("[data-psort]", box).forEach(th => th.onclick = () => { const id = th.dataset.psort; if (st.pubSort === id) st.pubDir = -(st.pubDir || 1); else { st.pubSort = id; st.pubDir = /p$|q$/.test(id) ? 1 : C2.find(c => c.id === id).num ? -1 : 1; } re(); });
   $$("[data-pstar]", box).forEach(td => td.onclick = e => { e.stopPropagation(); const pi = +td.dataset.pstar, s = starred(); s.has(pi) ? s.delete(pi) : s.add(pi); st.stars = [...s]; persist(); render(); });
   $$("[data-prow]", box).forEach(tr => tr.onclick = () => { st.cmpProt = +tr.dataset.prow; render(); });
+  const k = comps.some(x => x.k === st.cmpSel) ? st.cmpSel : comps[0]?.k ?? null;
+  protPanel($("#pubprot"), r, k);
+}
+
+/* ---------- the peptide data: one row per processed peptide (pepTable), searchable, sortable, paged; a row opens its protein ---------- */
+function pubPep(box, r) {
+  const list = pepTable(r), mm = INPUT.m, cols = INPUT.cols, lin = st.pubScale === "int", stars = starred(), comps = pubComps(r);
+  const prow = new Map(); Array.from(r.prot.rows).forEach((pi, i) => prow.set(pi, i));
+  const called = pi => { const i = prow.get(pi); return i != null && comps.some(({ c }) => c.call[i]); };
+  const pv = (e, a) => e.v[a] > 0 ? (lin ? e.v[a] : Math.log2(e.v[a])) : NaN;
+  const C2 = [{ id: "acc", h: "Accession", get: e => P[e.p].acc }, { id: "gene", h: "Gene", get: e => P[e.p].gene || "" }, { id: "seq", h: "Sequence", get: e => PR.seqs[e.s] },
+    { id: "pos", h: "Position", num: true, get: e => PR.pos?.[e.s] || NaN, fmt: v => v !== v ? "" : v, tip: "start of the peptide in the protein (PEP.PeptidePosition)" },
+    { id: "np", h: "Precursors", num: true, get: e => e.n, fmt: v => v, tip: "precursors of this peptide after the filters" },
+    { id: "det", h: "Detected_Imputed", get: e => e.det, tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed, modelled or empty (DPDP's Detected_Imputed)" },
+    { id: "desc", h: "Description", get: e => P[e.p].desc || "" }];
+  if (st.pubSamples !== false) cols.forEach((j, a) => C2.push({ id: "s" + a, h: sLabel(j), num: true, color: sColor(j), get: e => pv(e, a), meas: a,
+    fmt: v => v !== v ? "" : lin ? Math.round(v).toLocaleString() : fmt(v, 2), tip: `${esc(sGroup(j).name)}; ${lin ? "intensity" : "log2"}, sum of the processed precursors; grey = no measured precursor` }));
+  const f = st.ppFilter || "all", q = (st.ppQ || "").toLowerCase().trim();
+  let idx = [];
+  for (let i = 0; i < list.length; i++) { const e = list[i], pi = e.p, p = P[pi];
+    if (f === "called" && !called(pi)) continue; if (f === "starred" && !stars.has(pi)) continue;
+    if (f === "added" && !addedWhy(pi)) continue; if (f === "noadded" && addedWhy(pi)) continue;
+    if (f === "prot" && pi !== st.cmpProt) continue;
+    if (q && !`${PR.seqs[e.s]} ${p.acc} ${p.g} ${p.gene} ${p.n} ${p.desc} ${p.org}`.toLowerCase().includes(q)) continue;
+    idx.push(i); }
+  const sc = C2.find(c => c.id === st.ppSort) || null, dir = st.ppDir || 1;
+  if (sc) { const val = i => sc.get(list[i]); idx.sort((a, b) => { const x = val(a), y = val(b);
+    if (sc.num) { const nx = x !== x, ny = y !== y; if (nx || ny) return nx - ny; return (x - y) * dir; }
+    return String(x).localeCompare(String(y)) * dir; }); }
+  const PER = 100, pages = Math.max(1, Math.ceil(idx.length / PER)), pg = Math.min(st.ppPage || 0, pages - 1), show = idx.slice(pg * PER, pg * PER + PER);
+  const cur = st.cmpProt != null && P[st.cmpProt] ? (P[st.cmpProt].gene || P[st.cmpProt].acc) : null;
+  const fl = [["all", "All"], ...(cur ? [["prot", `Selected protein (${cur})`]] : []), ["called", "Of proteins called in any comparison"], ["starred", "Of starred proteins"], ["added", "Added material only"], ["noadded", "Without added material"]];
+  const head = `<tr><th></th>${C2.map(c => `<th data-qsort="${c.id}" style="cursor:pointer;${c.color ? `color:${c.color}` : ""}" ${c.tip ? `data-tip="${esc(c.tip)}"` : ""}>${esc(c.h)}${sc === c ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
+  const body = show.map(i => { const e = list[i], pi = e.p;
+    return `<tr data-qrow="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td style="color:#d35400">${stars.has(pi) ? "★" : ""}</td>${C2.map(c => { const v = c.get(e);
+      if (!c.num) return `<td ${c.id === "desc" ? `style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v)}"` : ""}>${esc(v)}${c.id === "acc" && addedWhy(pi) ? ` <span style="color:#8e44ad" title="${esc(addedWhy(pi))}">◆</span>` : ""}</td>`;
+      const grey = c.meas != null && !e.d[c.meas];
+      return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
+  const big = isBig(box), np = new Set(list.map(e => e.p)).size;
+  box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;${big ? "flex:1;min-width:0" : ""}">
+    <div class="card" style="flex:1;min-width:0"><h4>Peptide data: ${list.length.toLocaleString()} peptides of ${np.toLocaleString()} protein groups<span class="help" data-tip="The processed peptides of the applied chain, as DPDP's peptide table: each peptide's filtered, normalized (${esc(NORMS[st.proc.norm.method])}), imputed precursors summed per sample. With limpa or no imputation a sample with no measured precursor stays empty. Click a header to sort, a row for its protein's view. The Export tab writes this table as Normalized Peptide Data.">?</span>${big ? "" : popBtn("pub:pep")}</h4>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:4px 10px">
+        <input id="ppq" placeholder="Search sequence, accession, gene, description" value="${esc(st.ppQ || "")}" style="width:300px">
+        <select id="ppf">${fl.map(([k, l]) => `<option value="${k}" ${k === f ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        <label><input type="checkbox" id="pps" ${st.pubSamples !== false ? "checked" : ""}> sample values</label>
+        <select id="ppsc"><option value="log2">log2</option><option value="int" ${st.pubScale === "int" ? "selected" : ""}>intensity</option></select>
+        <span class="ev">${idx.length.toLocaleString()} rows${idx.length > PER ? ` · page ${pg + 1} of ${pages}` : ""}</span>
+        ${pages > 1 ? `<button class="btn" data-qpg="-1" ${pg ? "" : "disabled"}>◀</button><button class="btn" data-qpg="1" ${pg < pages - 1 ? "" : "disabled"}>▶</button>` : ""}</div>
+      <div style="overflow:auto;max-height:calc(${big ? "95vh - 190px" : "100vh - 260px"})"><table class="grid" id="peptab" style="font-size:11px;white-space:nowrap">${head}${body}</table></div></div>
+    <div id="pubprot" style="width:440px;flex:none"></div></div>`;
+  const re = () => { st.ppPage = 0; persist(); render(); };
+  $("#ppq").oninput = e => { clearTimeout(pubPep.t); pubPep.t = setTimeout(() => { st.ppQ = e.target.value; re(); const el = $("#ppq"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }, 300); };
+  $("#ppf").onchange = e => { st.ppFilter = e.target.value; re(); };
+  $("#pps").onchange = e => { st.pubSamples = e.target.checked; re(); };
+  $("#ppsc").onchange = e => { st.pubScale = e.target.value; re(); };
+  $$("[data-qpg]", box).forEach(b => b.onclick = () => { st.ppPage = pg + +b.dataset.qpg; render(); });
+  $$("[data-qsort]", box).forEach(th => th.onclick = () => { const id = th.dataset.qsort; if (st.ppSort === id) st.ppDir = -(st.ppDir || 1); else { st.ppSort = id; st.ppDir = C2.find(c => c.id === id).num ? -1 : 1; } re(); });
+  $$("[data-qrow]", box).forEach(tr => tr.onclick = () => { st.cmpProt = +tr.dataset.qrow; render(); });
   const k = comps.some(x => x.k === st.cmpSel) ? st.cmpSel : comps[0]?.k ?? null;
   protPanel($("#pubprot"), r, k);
 }
@@ -209,13 +280,10 @@ function exportSheets(r, want) {
     ...INPUT.groups.map(g => Nm(`${g.name} CV`, gcv(g.name)))] });
   // processed peptides, as DPDP's peptide_<norm> (Rollup: precursor_impute_<norm> summed per peptide): the filtered, normalized, imputed
   // precursors summed per peptide (protein + stripped sequence), with their count and Detected_Imputed; empty where nothing was there to sum
-  if (want.ppep) { const key = new Map(), list = [];
-    for (let t = 0; t < r.keep.length; t++) { const ki = r.keep[t], kk = PR.p[ki] + ":" + PR.s[ki]; let e = key.get(kk);
-      if (!e) { e = { p: PR.p[ki], s: PR.s[ki], v: new Float64Array(mm), d: new Int32Array(mm), n: 0 }; key.set(kk, e); list.push(e); }
-      e.n++; for (let a = 0; a < mm; a++) { const x = r.Li[t * mm + a]; if (x === x) e.v[a] += 2 ** x; if (r.Lf[t * mm + a] === r.Lf[t * mm + a]) e.d[a]++; } }
+  if (want.ppep) { const list = pepTable(r);
     const pv = (e, a) => e.v[a] > 0 ? (lin ? e.v[a] : Math.log2(e.v[a])) : NaN;
     sheets.push({ name: "Normalized Peptide Data", cols: [...pinfo(list.map(e => e.p)), S_("Sequence", list.map(e => PR.seqs[e.s])), S_("Position", list.map(e => PR.pos?.[e.s] ? String(PR.pos[e.s]) : "")),
-      Nm("Precursors", list.map(e => e.n), "i"), S_("Detected_Imputed", list.map(e => Array.from(e.d, c => c ? String(c) : "-").join("."))),
+      Nm("Precursors", list.map(e => e.n), "i"), S_("Detected_Imputed", list.map(e => e.det)),
       ...cols.map((j, a) => Nm(sLabel(j) + unit, list.map(e => pv(e, a)), it))] }); }
   if (want.comps) pubComps(r).forEach(({ cp, c }) => { const nm = compName(cp).replace(/ v /, "_v_").replace(/\s+/g, ""), side = [...[].concat(cp.num), ...[].concat(cp.den)];
     const as = cols.map((j, a) => side.includes(sGroup(j).name) ? a : -1).filter(a => a >= 0), t = Array.from(c.keepMF);
