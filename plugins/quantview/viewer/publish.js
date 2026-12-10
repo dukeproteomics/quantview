@@ -61,7 +61,8 @@ function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip
   const txt = (id, h, f) => out.push({ id, h, num: false, get: i => f(P[rows[i]]) || "" });
   txt("acc", "Accession", q => q.acc); txt("gene", "Gene", q => PHOS ? q.gname : q.gene);
   if (PHOS) { txt("site", "Sites", q => q.site); txt("mod", "Modified sequence", q => q.mod);
-    out.push({ id: "loc", h: "Localization", num: true, get: i => P[rows[i]].loc, fmt: v => v !== v ? "" : fmt(v, 2), tip: "the lowest over the peptide's sites of the highest localization probability over runs and precursors (DPDP: localized, Local2 = Y, at 0.75 or more)" }); }
+    out.push({ id: "loc", h: "Site localization", num: false, get: i => P[rows[i]].locTxt || "", tip: LOC_TIP });
+    txt("cls", "Localized", q => q.cls); }
   txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
   { const all = cols.map((_, a) => a);
@@ -87,14 +88,16 @@ function pubData(box, r) {
     if (gset && !gset.has(pi)) continue;
     if (f === "called" && !anyCall(i)) continue; if (f === "starred" && !stars.has(pi)) continue;
     if (f === "added" && !addedWhy(pi)) continue; if (f === "noadded" && addedWhy(pi)) continue;
-    if (q && !`${p.acc} ${p.g} ${p.gene} ${p.n} ${p.desc} ${p.org}`.toLowerCase().includes(q)) continue;
+    if (f === "locY" && p.cls !== "Y") continue; if (f === "locYP" && p.cls !== "Y" && p.cls !== "P") continue;
+    if (q && !`${p.acc} ${p.g} ${p.gene} ${p.n} ${p.desc} ${p.org} ${p.mod || ""}`.toLowerCase().includes(q)) continue;
     idx.push(i); }
   const sc = C2.find(c => c.id === st.pubSort) || null, dir = st.pubDir || 1;
   if (sc) { const val = i => sc.get(i); idx.sort((a, b) => { const x = val(a), y = val(b);
     if (sc.num) { const nx = x !== x, ny = y !== y; if (nx || ny) return nx - ny; return (x - y) * dir; }
     return String(x).localeCompare(String(y)) * dir; }); }
   const PER = 100, pages = Math.max(1, Math.ceil(idx.length / PER)), pg = Math.min(st.pubPage || 0, pages - 1), show = idx.slice(pg * PER, pg * PER + PER);
-  const fl = [["all", "All"], ["called", "Called in any comparison"], ["starred", "Starred"], ["added", "Added material only"], ["noadded", "Without added material"]];
+  const fl = [["all", "All"], ["called", "Called in any comparison"], ["starred", "Starred"], ["added", "Added material only"], ["noadded", "Without added material"],
+    ...(PHOS ? [["locY", "Localized: every site ≥ 0.75 (Y)"], ["locYP", "At least one site ≥ 0.75 (Y or P)"]] : [])];
   const head = `<tr><th></th>${C2.map(c => `<th data-psort="${c.id}" style="cursor:pointer;${c.color ? `color:${c.color}` : ""}" ${c.tip ? `data-tip="${esc(c.tip)}"` : ""}>${esc(c.h)}${sc === c ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
   const body = show.map(i => { const pi = rows[i];
     return `<tr data-prow="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td data-pstar="${pi}" style="color:#d35400;cursor:pointer">${stars.has(pi) ? "★" : "☆"}</td>${C2.map(c => { const v = c.get(i);
@@ -209,7 +212,7 @@ function methodsText(r) {
     : im.method === "perseus" ? `Missing values. Missing values were imputed from a normal distribution down-shifted by ${im.shift} SD with a width of ${im.width} SD of each sample's measured values (as in Perseus).`
     : `Missing values. Missing values were imputed with ${IMPS[im.method]}.`);
   const ro = p.rollup;
-  if (PHOS) out.push(`Phosphopeptide quantities. The analysis was at the peptide level, with no protein rollup: each peptide, defined by protein group and modified sequence, is the sum of its precursors' intensities. Only phosphopeptides were tested and reported (${pl(r.prot.rows.filter(pi => P[pi].phos).length, "phosphopeptide")}; adjusted p over the phosphopeptides only). A phosphopeptide was localized when each of its sites had a localization probability of at least 0.75 (the highest over runs and precursors).`);
+  if (PHOS) out.push(`Phosphopeptide quantities. The analysis was at the peptide level, with no protein rollup: each peptide, defined by protein group and modified sequence, is the sum of its precursors' intensities. Only phosphopeptides were tested and reported (${pl(r.prot.rows.filter(pi => P[pi].phos).length, "phosphopeptide")}; adjusted p over the phosphopeptides only). Each phosphosite has its own localization probability, the highest over runs and precursors (Spectronaut EG.PTMProbabilities); a site with at least 0.75 is localized, and a phosphopeptide is classed Y (every site localized), P (some) or N (none).`);
   else out.push(`Protein quantities. ${ro.method === "limpa" ? "Protein quantities and their standard errors were estimated from the precursors with DPC-Quant (limpa)."
     : ro.method === "sum" ? "Protein intensities are the sum of their precursors' intensities." : ro.method === "topn" ? `Protein intensities are the mean of their ${ro.topn} most intense precursors.`
     : ro.method === "maxlfq" ? "Protein intensities were estimated with the MaxLFQ algorithm." : ro.method === "medpolish" ? "Protein intensities were estimated by median polish of their precursors." : `Protein intensities: ${ROLLS[ro.method]}.`} ${pl(r.prot.rows.length, "protein group")} were quantified.`);
@@ -283,7 +286,7 @@ function exportSheets(r, want) {
   const S_ = (h, v) => ({ h, t: "s", v }), Nm = (h, v, t = "f") => ({ h, t, v: Array.from(v, x => x === x && x != null ? x : null) });
   const val = x => x === x ? (lin ? 2 ** x : x) : NaN, it = lin ? "i" : "f", unit = lin ? "" : " (log2)";
   const pinfo = idx0 => { const idx = Array.from(idx0); return [S_("Accession", idx.map(pi => P[pi].g)), S_("Genes", idx.map(pi => PHOS ? P[pi].gname : P[pi].gene)),
-    ...(PHOS ? [S_("Sites", idx.map(pi => P[pi].site)), S_("Modified sequence", idx.map(pi => P[pi].mod || P[pi].seq)), Nm("Localization", idx.map(pi => P[pi].loc))] : []),
+    ...(PHOS ? [S_("Sites", idx.map(pi => P[pi].site)), S_("Modified sequence", idx.map(pi => P[pi].mod || P[pi].seq)), S_("Site localization", idx.map(pi => P[pi].locTxt || "")), S_("Localized (Y / P / N)", idx.map(pi => P[pi].cls || ""))] : []),
     S_("Description", idx.map(pi => P[pi].desc)), S_("Organism", idx.map(pi => P[pi].org))]; };
   sheets.push({ name: "Sample Info", cols: [S_("Label", cols.map(j => sLabel(j))), S_("Group", cols.map(j => sGroup(j).name)), S_("Run", cols.map(j => S[j].run || "")), S_("ID", cols.map(j => S[j].id || "")), Nm("Normalization factor", cols.map((j, a) => r.off?.[a] != null ? 2 ** -r.off[a] : NaN))] });
   const raw = (i, j) => { const x = Q[i * m + j]; return x === x && x > 0 ? x : NaN; };

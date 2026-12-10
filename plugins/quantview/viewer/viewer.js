@@ -33,7 +33,7 @@ $("#loading").remove();
    PTM runs; only the phosphopeptides are tested (DPDP's PTM rule). Each row keeps its protein's fields (acc, desc, org, flag, g),
    gene = the label shown everywhere ("GENE S48"; the gene alone in gname), prot = its protein group (PROTS), site, mod, seq, loc
    (localization: the lowest over its sites of the highest probability over runs and precursors; DPDP Local2 = Y at >= 0.75). */
-const PHOS = !!D.prec.site, PROTS = D.proteins;
+const PHOS = !!D.prec.site, PROTS = D.proteins, LOC_CUT = 0.75;   // DPDP ptm_local
 if (PHOS) {
   const pr = D.prec, key = new Map(), ent = [], lp = [], idx = new Array(pr.n);
   for (let i = 0; i < pr.n; i++) {
@@ -44,7 +44,17 @@ if (PHOS) {
     else if (ph) { const a = lp[k], b = pr.lp[i] || []; for (let t = 0; t < b.length; t++) a[t] = Math.max(a[t] ?? 0, b[t]); if (!ent[k].site && pr.site[i]) ent[k].site = pr.site[i]; }
     idx[i] = k;
   }
-  ent.forEach((e, k) => { e.loc = lp[k] ? (lp[k].length ? Math.min(...lp[k]) : 0) : NaN;
+  // per site (user, 2026-12-10, as the DPDP app's Local / Local2): each phospho residue keeps its own probability (highest over runs and
+  // precursors); class Y = every site >= 0.75, P = some, N = none. loc = the lowest (sorting). Sites come from EG.ProteinPTMLocations
+  // (protein positions, in peptide order); without them (150 of 82,581 precursors in 11485) the residue and its place in the peptide.
+  ent.forEach((e, k) => { const l = lp[k];
+    if (l) { let names = (e.site || "").split(",").filter(Boolean);
+      if (names.length !== l.length) { names = []; const s = (e.mod || "").replace(/^_|_$/g, ""); let n = 0;
+        for (let j = 0; j < s.length; j++) { if (s[j] === "[") { const t = s.indexOf("]", j); if (s.slice(j, t + 1) === "[Phospho (STY)]") names.push(`${s[j - 1] || "?"}${n} (peptide)`); j = t; continue; } n++; } }
+      e.sites = l.map((p, t) => ({ s: names[t] || "?", p }));
+      e.cls = !l.length ? "N" : Math.min(...l) >= LOC_CUT ? "Y" : Math.max(...l) >= LOC_CUT ? "P" : "N";
+      e.locTxt = e.sites.map(x => `${x.s} ${x.p.toFixed(2)}`).join("; "); }
+    e.loc = l ? (l.length ? Math.min(...l) : 0) : NaN;
     e.gene = `${e.gname || e.n || e.acc} ${e.phos ? (e.site || "phospho") : e.seq}`; });
   pr.protOf = pr.p; pr.p = idx; D.proteins = ent;
 }
@@ -53,8 +63,9 @@ const S = D.samples, m = S.length, N = D.prec.n, P = D.proteins, PR = D.prec;
 const ROW = PHOS ? { one: "phosphopeptide", many: "phosphopeptides", Many: "Phosphopeptides", rollTo: "peptides" } : { one: "protein", many: "proteins", Many: "Protein groups", rollTo: "proteins" };
 /* a row's name for tooltips and titles: phospho files show the phosphopeptide (gene + site, modified sequence, localization), not
    the protein accessions (user: "on the volcanos I care about the phospho peptides not protein accessions") */
-const rowName = q => PHOS ? `<b>${esc(q.gname || q.n || q.acc)} ${esc(q.phos ? q.site || "phospho" : "")}</b> <span style="font-family:monospace;font-size:.92em">${esc(q.mod || q.seq || "")}</span>${q.loc === q.loc ? ` · localization ${fmt(q.loc, 2)}` : ""}`
-  : `<b>${esc(q.gene || q.acc)}</b> ${esc(q.g)}`;
+const LOC_TIP = "per site: the highest localization probability over runs and precursors (EG.PTMProbabilities); class Y = every site ≥ 0.75, P = some, N = none (the DPDP app's Local / Local2)";
+const locHTML = q => q.sites ? `${q.sites.map(x => `<span style="color:${x.p >= LOC_CUT ? "#2e7d32" : "#c0392b"}">${esc(x.s)} ${x.p.toFixed(2)}</span>`).join("; ")} <b>${q.cls}</b>` : "";
+const rowName = q => PHOS ? `<b>${esc(q.gname || q.n || q.acc)} ${esc(q.phos ? q.site || "phospho" : "")}</b> <span style="font-family:monospace;font-size:.92em">${esc(q.mod || q.seq || "")}</span>${q.sites ? ` · <span data-tip="${esc(LOC_TIP)}">localization ${locHTML(q)}</span>` : ""}` : `<b>${esc(q.gene || q.acc)}</b> ${esc(q.g)}`;
 const QCODE = U8.subarray(0, N * m), IMP = U8.subarray(N * m, 2 * N * m);
 const PAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647", "#8c564b", "#17becf"];
 const SPQC_COL = "#7f7f7f";

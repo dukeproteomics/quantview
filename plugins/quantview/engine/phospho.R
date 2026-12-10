@@ -5,8 +5,9 @@
 # DPDP runs Step 12 on its Peptide-output stats. QuantView does the same: in phospho files (localization columns) its rows are peptides
 # (protein group + modified sequence; summed precursors or limpa, as DPDP for PTM runs) and Compare tests only the phosphopeptides
 # (DPDP 10_stats PTM rule: adj p over the PTM peptides only), so the page sends each comparison's tested phosphopeptides with their
-# localization (DPDP app localize_summary / rollup_local: per site the highest probability over runs and precursors; localized when
-# every site reaches the cutoff, Local2 = "Y").
+# localization per site (DPDP app localize_summary / rollup_local: per site the highest probability over runs and precursors). Each
+# site is judged on its own (user, 2026-12-10): a site at or above the cutoff counts even when another site of its peptide does not
+# (the DPDP app kept only peptides whose every site passed, Local2 = "Y", and so lost the good sites of partly localized peptides).
 # Then, per comparison, Up and Down sites against the tested sites: Kinase Library kinase enrichment, enrichment logos, motif-x.
 # Only UniProt accessions go to rest.uniprot.org (sequences, cached); the Kinase Library runs locally. Background job (server.R).
 
@@ -117,17 +118,21 @@ phospho_sites <- function(pep, cp, s) {
   pr <- match(as.integer(cp$rows), as.integer(pep$id)); fc <- as.numeric(cp$fc); p <- as.numeric(cp$p); padj <- as.numeric(cp$padj)
   call <- if (identical(s$hits, "custom")) { pv <- if (identical(s$pType, "raw")) p else padj
     ifelse(!is.na(pv) & pv <= s$pCut & fc >= s$fcCut, 1L, ifelse(!is.na(pv) & pv <= s$pCut & fc <= -s$fcCut, -1L, 0L)) } else as.integer(cp$call)
-  ok <- which(!is.na(pr) & nzchar(pep$site[pr]) & (!isTRUE(s$localized) | pep$loc[pr] >= s$locMin))
+  ok <- which(!is.na(pr) & nzchar(pep$site[pr]))
   locs <- strsplit(pep$site[pr[ok]], ",", fixed = TRUE); n <- lengths(locs)
-  d <- data.frame(k = rep(ok, n), site = unlist(locs), stringsAsFactors = FALSE)
+  lp <- strsplit(as.character(pep$lp[pr[ok]]), ",", fixed = TRUE)
+  lp <- unlist(Map(function(a, k) { x <- suppressWarnings(as.numeric(a)); if (length(x) != k) rep(NA_real_, k) else x }, lp, n))
+  d <- data.frame(k = rep(ok, n), site = unlist(locs), loc = lp, stringsAsFactors = FALSE)
   d <- d[grepl("^[STY][0-9]+$", d$site), , drop = FALSE]
+  if (isTRUE(s$localized)) d <- d[!is.na(d$loc) & d$loc >= s$locMin, , drop = FALSE]
+  n_loc <- length(unique(d$k))   # tested phosphopeptides with at least one site kept (before one row per site)
   r <- pr[d$k]; d$acc <- pep$acc[r]; d$gene <- pep$gene[r]; d$pi <- pep$id[r]
   d$fc <- fc[d$k]; d$p <- p[d$k]; d$padj <- padj[d$k]; d$call <- call[d$k]
   d$residue <- substr(d$site, 1, 1); d$pos <- as.integer(substring(d$site, 2)); d$key <- paste(d$acc, d$site)
   cnt <- table(d$key)
   d <- d[order(is.na(d$p), d$p), , drop = FALSE]; d <- d[!duplicated(d$key), , drop = FALSE]
   d$peptides <- as.integer(cnt[d$key])
-  list(sites = d, call = call, localized = length(ok), tested = length(pr), up = sum(call > 0), down = sum(call < 0))
+  list(sites = d, call = call, localized = n_loc, tested = length(pr), up = sum(call > 0), down = sum(call < 0))
 }
 
 qv_phospho <- function(q, cache_dir, prog = function(msg) cat(msg, "\n")) {
@@ -172,7 +177,7 @@ qv_phospho <- function(q, cache_dir, prog = function(msg) cat(msg, "\n")) {
     w <- w[order(w$call == 0, w$p), , drop = FALSE]
     list(name = nm, tested = x$tested, localized = x$localized, sites = nrow(d), with_window = nrow(w), up = per_dir$up, down = per_dir$down,
          kinases = KL$comparisons[[nm]], peptides = list(up = x$up, down = x$down),
-         site_table = list(acc = w$acc, gene = w$gene, pi = w$pi, site = w$site, window = w$window, fc = signif(w$fc, 4), p = signif(w$p, 3), padj = signif(w$padj, 3),
+         site_table = list(acc = w$acc, gene = w$gene, pi = w$pi, site = w$site, loc = signif(w$loc, 3), window = w$window, fc = signif(w$fc, 4), p = signif(w$p, 3), padj = signif(w$padj, 3),
                            call = w$call, peptides = w$peptides, top = w$top, kin = w$kin))
   })
   list(made = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), seconds = round(as.numeric(Sys.time() - t0, units = "secs")),

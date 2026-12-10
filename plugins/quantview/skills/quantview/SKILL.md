@@ -138,6 +138,14 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   tooltips, panel (precursors of the peptide, no peptide plot), heatmap, Venn say phosphopeptide; LEVELS = Peptides (modified /
   stripped sequence); Publish has no Peptide data tab or ppep sheet, methods "Phosphopeptide quantities". The step is named "Roll up to
   peptides" (STEPS; card "4. Roll up to peptides (peptide-centric)") in the log, Publish settings and Export.
+  Localization per site (user, 2026-12-10; the DPDP app's Local / Local2, max over runs kept): each phosphopeptide row has
+  sites [{s, p}] (EG.ProteinPTMLocations names paired with prec.lp in peptide order; without protein positions "S12 (peptide)"),
+  cls Y / P / N at LOC_CUT 0.75, locTxt; loc = min (sorting). Shown by locHTML (green >= 0.75, red below) in tooltips, the Compare
+  table + panel (filter any / Y / Y or P, st.cmpLoc), the Venn list, Publish (Site localization, Localized; filters locY / locYP)
+  and Excel. All phosphopeptides are still tested (as DPDP; the user kept this). The Phospho step judges each site on its own
+  (peps.lp per site; phospho.R keeps sites with p >= locMin, so good sites of P peptides count; site_table has loc; "localized"
+  = tested phosphopeptides with a kept site). 11485: 71,693 sites, 53,105 at >= 0.75; Y / P / N 46,112 / 1,840 / 16,448; per-site
+  rule 34,943 unique sites (was 34,861), 678 Up / 954 Down; Down still GCN2, DSTYK, PLK3, TLK1, GRK2.
   The Phospho view POSTs /api/phospho {settings, peps (tested phosphopeptides: id, acc, gene, site, loc), comps (per applied
   comparison the tested phosphopeptides' fc, p, padj, call)}; the job makes the sites (one per site, most significant peptide),
   UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library (Python with
