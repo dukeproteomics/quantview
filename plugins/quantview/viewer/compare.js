@@ -1,7 +1,7 @@
 /* ---------- Compare (phase 3): the comparisons, their tests and calls, volcano, proteins, heatmap, Venn and the protein view ----------
    Spliced into viewer.js (same scope) by build.py. The comparisons live in st.proc.stats.comps ([{num: [groups], den: [groups]}];
    several groups on one side are pooled), so they are a draft like every Process setting: Apply recomputes, Accept records. */
-const CMP_TABS = [["volcano", "Volcano"], ["scatter", "Scatter"], ["table", "Proteins"], ["heatmap", "Heatmap"], ["venn", "Venn"]];
+const CMP_TABS = [["volcano", "Volcano"], ["scatter", "Scatter"], ["table", ROW.Many === "Protein groups" ? "Proteins" : ROW.Many], ["heatmap", "Heatmap"], ["venn", "Venn"]];
 const compName = c => c ? `${[].concat(c.num).join("+") || "?"} v ${[].concat(c.den).join("+") || "?"}` : "?";
 const testGroups = () => (INPUT?.groups || []).filter(g => !g.spqc).map(g => g.name);
 const fmtP = p => p !== p || p == null ? "–" : p < 0.001 ? p.toExponential(1) : fmt(p, 3);
@@ -36,7 +36,7 @@ function compareChecks(r, Pp) {
     if (!c) { w.push(`${nm}: not usable (each side needs at least one group, and no group on both sides).`); return; }
     const x = cmpExtra(r, k); if (!x) return;
     if (x.nc.length < 2 || x.dc.length < 2) w.push(`${nm}: fewer than 2 samples on one side; the test has almost no power.`);
-    if (!Pp.stats.adj && c.up + c.down > 0 && c.upA + c.downA === 0) w.push(`${nm}: ${c.up + c.down} calls on raw p and none pass BH; about ${x.chance.toLocaleString()} of the ${x.nRaw.toLocaleString()} proteins with raw p ≤ ${Pp.stats.p} are expected by chance.`);
+    if (!Pp.stats.adj && c.up + c.down > 0 && c.upA + c.downA === 0) w.push(`${nm}: ${c.up + c.down} calls on raw p and none pass BH; about ${x.chance.toLocaleString()} of the ${x.nRaw.toLocaleString()} ${ROW.many} with raw p ≤ ${Pp.stats.p} are expected by chance.`);
     if (x.flagged.length >= 3 && (!x.flagUp || !x.flagDown)) w.push(`${nm}: ${x.flagged.length} of the calls are added material (contaminants, spike-ins), all ${x.flagUp ? "up" : "down"}: one side may carry more contamination.`);
     if (x.hits.length >= 10 && x.oo.length / x.hits.length > 0.3) w.push(`${nm}: ${fmt(100 * x.oo.length / x.hits.length, 0)}% of the calls are measured on one side only; their fold changes rest on missing or modelled values.`);
   });
@@ -52,11 +52,11 @@ function renderCompare() {
   const rowsHtml = comps.map((c, k) => `<div class="crow"><div class="cside">${gchk(k, "num", c)}</div><b class="cv">v</b><div class="cside">${gchk(k, "den", c)}</div>
       <button class="btn" data-cact="swap:${k}" title="Swap the sides">⇄</button><button class="btn" data-cact="del:${k}" title="Remove this comparison">×</button></div>`).join("")
     || `<p class="ev">No comparison yet: add one.</p>`;
-  const tests = p.rollup.method === "limpa" ? TESTS : { moderated: TESTS.moderated, welch: TESTS.welch };
+  const tests = TEST_OPTS(p);
   // summary of the applied comparisons
   let sum = "";
   if (r && applied.length) {
-    sum = `<table class="grid cmpsum" style="width:100%;margin-top:6px"><tr><th>Comparison</th><th data-tip="Proteins tested (missing factor ≥ ${st.proc.stats.mf})">Tested</th><th>Up</th><th>Down</th><th data-tip="Calls that also pass Benjamini-Hochberg at p ≤ ${st.proc.stats.p}">BH</th><th data-tip="Proteins with raw p ≤ ${st.proc.stats.p} expected by chance (flat level of the p-values above 0.5), of all with raw p ≤ ${st.proc.stats.p}">Chance</th><th data-tip="Calls that are added material (contaminant list, spike-ins)">Flag</th><th data-tip="Calls measured on one side only">1-side</th></tr>`;
+    sum = `<table class="grid cmpsum" style="width:100%;margin-top:6px"><tr><th>Comparison</th><th data-tip="${ROW.Many === "Protein groups" ? "Proteins" : ROW.Many} tested (missing factor ≥ ${st.proc.stats.mf})">Tested</th><th>Up</th><th>Down</th><th data-tip="Calls that also pass Benjamini-Hochberg at p ≤ ${st.proc.stats.p}">BH</th><th data-tip="${ROW.Many === "Protein groups" ? "Proteins" : ROW.Many} with raw p ≤ ${st.proc.stats.p} expected by chance (flat level of the p-values above 0.5), of all with raw p ≤ ${st.proc.stats.p}">Chance</th><th data-tip="Calls that are added material (contaminant list, spike-ins)">Flag</th><th data-tip="Calls measured on one side only">1-side</th></tr>`;
     applied.forEach((cp, k) => { const c = r.comps?.[k], x = c && cmpExtra(r, k);
       sum += c ? `<tr class="${k === st.cmpSel ? "csel" : ""}" data-csel="${k}" style="cursor:pointer" data-tip="${x.nc.length} v ${x.dc.length} samples · ${esc(TESTS[c.test] || c.test)}"><td><b>${esc(compName(cp))}</b></td><td class="num">${c.tested.toLocaleString()}</td>
           <td class="num" style="color:#c0392b">${c.up}</td><td class="num" style="color:#2c6fbb">${c.down}</td><td class="num" style="color:#2e9d2e"><b>${c.upA + c.downA}</b></td>
@@ -163,7 +163,7 @@ function cmpVolcano(box, r, k) {
   const c = r.comps[k], x = cmpExtra(r, k), P0 = st.proc.stats, rows = r.prot.rows, n = rows.length, stars = starred();
   const big = isBig(box), Wt = box.clientWidth - 20, W = big ? Math.max(560, Math.floor(Wt * .62)) : Math.max(440, Math.min(760, Math.floor(Wt * .56))), H = big ? Math.max(460, box.clientHeight - 110) : 460;
   const zk = `volc:${k}`, Z = zoomOf(zk);
-  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Volcano: ${esc(compName(st.proc.stats.comps[k]))}${big ? "" : popBtn("cmp")}<span class="help" data-tip="Each point is a protein group tested in this comparison. Green: passes the cutoffs with BH-adjusted p; yellow: raw p only; grey: not called. Diamonds: added material (contaminant list, spike-ins). Rings: called but measured on one side only. Stars: your starred proteins. Click a point for the protein view. Drag a rectangle to zoom in; double-click to zoom out.">?</span></h4><div id="volc"></div>
+  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Volcano: ${esc(compName(st.proc.stats.comps[k]))}${big ? "" : popBtn("cmp")}<span class="help" data-tip="Each point is a ${ROW.one === "protein" ? "protein group" : ROW.one} tested in this comparison. Green: passes the cutoffs with BH-adjusted p; yellow: raw p only; grey: not called. Diamonds: added material (contaminant list, spike-ins). Rings: called but measured on one side only. Stars: your starred ${ROW.many}. Click a point for the ${ROW.one} view. Drag a rectangle to zoom in; double-click to zoom out.">?</span></h4><div id="volc"></div>
     <div class="plotnote"><b style="color:#2e9d2e">${c.upA + c.downA}</b> pass BH · <b style="color:#b38f00">${c.up + c.down}</b> called (${c.up} up, ${c.down} down) · ${c.tested.toLocaleString()} tested · about ${x.chance.toLocaleString()} of ${x.nRaw.toLocaleString()} with raw p ≤ ${P0.p} expected by chance${zoomNote(zk)}</div></div>
     <div id="cmpprot" style="flex:1;min-width:380px"></div>`;
   box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
@@ -222,7 +222,7 @@ function cmpScatter(box, r, k) {
   const rr = nn > 2 ? (nn * sxy - sx * sy) / Math.sqrt((nn * sxx - sx * sx) * (nn * syy - sy * sy)) : NaN;
   const big = isBig(box), Wt = box.clientWidth - 20, W = big ? Math.max(560, Math.floor(Wt * .6)) : Math.max(440, Math.min(700, Math.floor(Wt * .52))), H = big ? Math.max(460, box.clientHeight - 150) : 460;
   const zk = `scat:${st.scX}:${st.scY}:${k}`, Z = zoomOf(zk);
-  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Scatter${big ? "" : popBtn("cmp")}<span class="help" data-tip="Each point is a protein group. Pick what goes on each axis: a group's mean (processed log2), one sample, or the log2 fold change of a comparison. Colours are the calls of the comparison selected above: red Up, blue Down (filled: passes BH; pale: raw p only), grey not called. The dashed line is x = y; for intensities the dotted lines mark the fold-change cutoff. Diamonds: added material. Stars: your starred proteins. Click a point for the protein view. Drag a rectangle to zoom in; double-click to zoom out.">?</span></h4>
+  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Scatter${big ? "" : popBtn("cmp")}<span class="help" data-tip="Each point is a ${ROW.one === "protein" ? "protein group" : ROW.one}. Pick what goes on each axis: a group's mean (processed log2), one sample, or the log2 fold change of a comparison. Colours are the calls of the comparison selected above: red Up, blue Down (filled: passes BH; pale: raw p only), grey not called. The dashed line is x = y; for intensities the dotted lines mark the fold-change cutoff. Diamonds: added material. Stars: your starred ${ROW.many}. Click a point for the ${ROW.one} view. Drag a rectangle to zoom in; double-click to zoom out.">?</span></h4>
     <div style="padding:4px 10px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">X ${sel("scx", st.scX)} Y ${sel("scy", st.scY)} <button class="btn" id="scswap" title="Swap the axes">⇄</button></div>
     <div id="scat2"></div>
     <div class="plotnote">${nn.toLocaleString()} proteins with both values · Pearson r = <b>${rr === rr ? fmt(rr, 3) : "–"}</b> · colours: calls in ${esc(compName(cp))} (${c.up} up, ${c.down} down)${zoomNote(zk)}</div></div>
@@ -261,7 +261,7 @@ function cmpScatter(box, r, k) {
 }
 function protTip(r, k, i) {
   const c = r.comps[k], pi = r.prot.rows[i], x = cmpExtra(r, k), q = P[pi];
-  return `<b>${esc(q.gene || q.acc)}</b> ${esc(q.g)}<br>${esc(q.desc)}<br>FC ${fmtFC(c.fc[i])} · p ${fmtP(c.p[i])} · BH ${fmtP(c.padj[i])} · MF ${fmt(c.mf[i], 2)}${c.call[i] ? `<br>${c.call[i] > 0 ? "Up" : "Down"}` : ""}${addedWhy(pi) ? `<br><i>${esc(addedWhy(pi))}</i>` : ""}${x.onoff[i] ? "<br><i>measured on one side only</i>" : ""}`;
+  return `${rowName(q)}<br>${PHOS ? `<span style="color:#666">${esc(q.n || "")}</span>` : esc(q.desc)}<br>FC ${fmtFC(c.fc[i])} · p ${fmtP(c.p[i])} · BH ${fmtP(c.padj[i])} · MF ${fmt(c.mf[i], 2)}${c.call[i] ? `<br>${c.call[i] > 0 ? "Up" : "Down"}` : ""}${addedWhy(pi) ? `<br><i>${esc(addedWhy(pi))}</i>` : ""}${x.onoff[i] ? "<br><i>measured on one side only</i>" : ""}`;
 }
 /* the protein view: stats in every comparison, the value per sample, its precursors */
 function protPanel(el, r, k) {
@@ -280,9 +280,9 @@ function protPanel(el, r, k) {
       tip: `<b>${esc(sLabel(cols[a]))}</b> (${esc(sGroup(cols[a]).name)})<br>log2 ${fmt(v, 2)}${ms ? `<br>${detCount(r)[i * m + a]} of ${r.prot.np[i]} precursors measured` : "<br><i>no measured precursor: the value comes from imputation or the detection model</i>"}` }; });
   const bars = QC_.bars(W, big ? 320 : 220, ser, "log2 intensity", { label: (s, a) => a ? fmt(a, 1) : "", mb: 60, ...SZ(m) });
   const pp = pepPlot(r, pi, k, W, big);
-  el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>
-      <button class="btn" id="starbtn" style="margin-left:auto" title="Starred proteins are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button>${big || st.pop ? "" : popBtn("prot")}</h4>
-    <div style="padding:2px 10px 6px">${esc(q.desc)} · <i>${esc(q.org)}</i>${addedWhy(pi) ? ` · <b style="color:#8e44ad">${esc(addedWhy(pi))}</b>` : ""} · ${r.prot.np[i]} precursors used</div>
+  el.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>${PHOS ? rowName(q) : `${esc(q.gene || q.acc)} <span class="ev">${esc(q.g)}</span>`}
+      <button class="btn" id="starbtn" style="margin-left:auto" title="Starred ${ROW.many} are marked in the volcano and can be listed and heat-mapped">${on ? "★ Starred" : "☆ Star"}</button>${big || st.pop ? "" : popBtn("prot")}</h4>
+    <div style="padding:2px 10px 6px">${PHOS ? `${esc(q.g)} · ` : ""}${esc(q.desc)} · <i>${esc(q.org)}</i>${addedWhy(pi) ? ` · <b style="color:#8e44ad">${esc(addedWhy(pi))}</b>` : ""} · ${r.prot.np[i]} precursor${r.prot.np[i] === 1 ? "" : "s"} ${PHOS ? "summed" : "used"}</div>
     <div style="padding:0 10px">${ctab}</div>${bars}<div class="plotnote">${SZ(m).zr ? "" : "Drag across samples to zoom in; double-click to zoom out. "}Grey bars: no measured precursor in that sample.</div>${pp}</div>`;
   bindPepPlot(el);
 
@@ -319,17 +319,18 @@ const zRow = (v, as) => { const x = as.map(a => v[a]).filter(y => y === y); if (
 const meanSD = x => { const y = x.filter(v => v === v); if (!y.length) return [NaN, NaN, 0]; const mu = y.reduce((s, v) => s + v, 0) / y.length;
   return [mu, y.length > 1 ? Math.sqrt(y.reduce((s, v) => s + (v - mu) ** 2, 0) / (y.length - 1)) : 0, y.length]; };
 function pepPlot(r, pi, k, W, big) {
-  const o = PPO(), { as, gs, gOf } = pepSamples(k), { peps, prec } = pepRows(r, pi), cols = INPUT.cols, z = o.scale === "z";
+  const o = PPO(); if (PHOS) o.show = "prec";   // phospho file: the row is one peptide, so show its precursors
+  const { as, gs, gOf } = pepSamples(k), { peps, prec } = pepRows(r, pi), cols = INPUT.cols, z = o.scale === "z";
   const opt = (id, cur, list) => `<select data-pp="${id}">${list.map(([v, l]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${l}</option>`).join("")}</select>`;
   const comp = k != null && o.samples === "comp";
   const ctl = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:4px 10px">
-    ${opt("show", o.show, [["pep", "Peptides: mean ± SD per group"], ["prec", "Precursors: per sample"]])}
+    ${PHOS ? "" : opt("show", o.show, [["pep", "Peptides: mean ± SD per group"], ["prec", "Precursors: per sample"]])}
     ${opt("scale", o.scale, [["log2", "log2 intensity"], ["z", "z-score"]])}
     ${o.show === "pep" ? opt("order", o.order, [["pos", "in protein order"], ["int", "by intensity"]]) : ""}
     ${opt("samples", comp ? "comp" : "all", [...(k != null ? [["comp", "this comparison's samples"]] : []), ["all", "all samples"]])}
     ${comp ? `<label><input type="checkbox" data-pp="spqc" ${o.spqc ? "checked" : ""}> SPQC</label>` : ""}</div>`;
   const rows = o.show === "pep" ? peps : prec;
-  if (!rows.length) return `<h4 style="border-top:1px solid #ddd">Peptides</h4>${ctl}<div class="plotnote">No measured peptides after the filters.</div>`;
+  if (!rows.length) return `<h4 style="border-top:1px solid #ddd">${PHOS ? "Precursors" : "Peptides"}</h4>${ctl}<div class="plotnote">No measured ${PHOS ? "precursors" : "peptides"} after the filters.</div>`;
   const mean = v => meanSD(as.map(a => v[a]))[0];
   const hasPos = rows.some(x => x.pos > 0);
   const ord = rows.slice();
@@ -366,7 +367,7 @@ function pepPlot(r, pi, k, W, big) {
       vals[zz].forEach((v, j) => { if (v === v) pts.push([Xc(j), Y(v)]); });
       if (pts.length > 1) b += `<path d="M${pts.map(p => p.map(v => v.toFixed(1)).join(",")).join("L")}" fill="none" stroke="${hue}" stroke-width="1.4" data-tip="${esc(x.name)}"/>`;
       pts.forEach(p => b += `<circle cx="${p[0]}" cy="${p[1]}" r="2.5" fill="${hue}" data-tip="${esc(x.name)}"/>`); });
-    body = QC_.svg(W, H, b) + `<div class="plotnote">${prec.length} precursors${prec.length > MAX ? `, the ${MAX} most intense shown` : ""}. Hover a line for the precursor.</div>`;
+    body = QC_.svg(W, H, b) + `<div class="plotnote">${prec.length} precursor${prec.length === 1 ? "" : "s"}${prec.length > MAX ? `, the ${MAX} most intense shown` : ""}. Hover a line for the precursor.</div>`;
   }
   return `<h4 style="border-top:1px solid #ddd">${o.show === "pep" ? "Peptides" : "Precursors"}</h4>${ctl}${body}`;
 }
@@ -408,21 +409,22 @@ function cmpTable(box, r, k) {
     const pi = rows[i];
     if (f === "called" && !c.call[i]) continue; if (f === "up" && c.call[i] <= 0) continue; if (f === "down" && c.call[i] >= 0) continue;
     if (f === "tested" && !c.keepMF[i]) continue; if (f === "starred" && !stars.has(pi)) continue; if (f === "flagged" && !addedWhy(pi)) continue;
-    if (q && !`${P[pi].gene} ${P[pi].g} ${P[pi].n} ${P[pi].desc}`.toLowerCase().includes(q)) continue;
+    if (PHOS && !P[pi].phos) continue;   // phospho files: only the phosphopeptides (the tested rows)
+    if (q && !`${P[pi].gene} ${P[pi].g} ${P[pi].n} ${P[pi].desc} ${P[pi].mod || ""}`.toLowerCase().includes(q)) continue;
     ids.push(i); }
   const key = st.cmpSort || "p", dir = st.cmpDir || 1, val = { p: i => c.p[i], fc: i => Math.abs(c.fc[i]), gene: i => P[rows[i]].gene || P[rows[i]].acc, padj: i => c.padj[i], mf: i => c.mf[i], np: i => r.prot.np[i] }[key];
   ids.sort((a, b) => { const va = val(a), vb = val(b); if (typeof va === "string") return dir * va.localeCompare(vb); return dir * ((va === va ? va : Infinity) - (vb === vb ? vb : Infinity)); });
   const pg = Math.min(st.cmpPage || 0, Math.max(0, Math.ceil(ids.length / 100) - 1)), page = ids.slice(pg * 100, pg * 100 + 100);
   const th = (k2, l, t) => `<th data-csort="${k2}" style="cursor:pointer" title="${t || "sort"}">${l}${key === k2 ? (dir > 0 ? " ▲" : " ▼") : ""}</th>`;
   box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
-  box.innerHTML = `<div class="card" style="flex:1.4;min-width:560px"><h4>Proteins: ${esc(compName(st.proc.stats.comps[k]))}</h4>
+  box.innerHTML = `<div class="card" style="flex:1.4;min-width:560px"><h4>${ROW.Many}: ${esc(compName(st.proc.stats.comps[k]))}</h4>
     <div class="acts" style="padding:4px 10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <select id="cmpf">${Object.entries({ called: "Called (up or down)", up: "Up", down: "Down", tested: "All tested", all: "All", starred: "Starred", flagged: "Added material" }).map(([v, l]) => `<option value="${v}" ${v === f ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <input id="cmpq" value="${esc(st.cmpQ || "")}" placeholder="search gene, accession, description" style="width:240px">
-      <span class="ev">${ids.length.toLocaleString()} proteins</span>
+      <input id="cmpq" value="${esc(st.cmpQ || "")}" placeholder="search gene, ${PHOS ? "site, sequence" : "accession"}, description" style="width:240px">
+      <span class="ev">${ids.length.toLocaleString()} ${ROW.many}</span>
       <span style="margin-left:auto">${pg > 0 ? `<button class="btn" data-cpage="${pg - 1}">‹</button>` : ""} page ${pg + 1} of ${Math.max(1, Math.ceil(ids.length / 100))} ${(pg + 1) * 100 < ids.length ? `<button class="btn" data-cpage="${pg + 1}">›</button>` : ""}</span></div>
-    <div style="max-height:calc(100vh - 290px);overflow:auto"><table class="grid" style="width:100%"><tr><th>★</th>${th("gene", "Gene")}<th>Protein group</th><th>Description</th>${th("np", "Prec.", "precursors used")}${th("fc", "FC", "sort by the size of the fold change")}${th("p", "p")}${th("padj", "BH p")}${th("mf", "MF", "missing factor")}<th>Call</th><th>Note</th></tr>
-    ${page.map(i => { const pi = rows[i]; return `<tr data-cprot="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td data-cstar="${pi}" style="color:#d35400">${stars.has(pi) ? "★" : "☆"}</td><td><b>${esc(P[pi].gene)}</b></td><td>${esc(P[pi].g)}</td><td>${esc(P[pi].desc)}</td>
+    <div style="max-height:calc(100vh - 290px);overflow:auto"><table class="grid" style="width:100%"><tr><th>★</th>${th("gene", PHOS ? "Phosphopeptide" : "Gene")}<th>${PHOS ? "Modified sequence" : "Protein group"}</th><th>${PHOS ? "Localization" : "Description"}</th>${th("np", "Prec.", "precursors used")}${th("fc", "FC", "sort by the size of the fold change")}${th("p", "p")}${th("padj", "BH p")}${th("mf", "MF", "missing factor")}<th>Call</th><th>Note</th></tr>
+    ${page.map(i => { const pi = rows[i]; return `<tr data-cprot="${pi}" style="cursor:pointer;${pi === st.cmpProt ? "background:#e6f0fb" : ""}"><td data-cstar="${pi}" style="color:#d35400">${stars.has(pi) ? "★" : "☆"}</td><td><b>${esc(P[pi].gene)}</b></td>${PHOS ? `<td style="font-family:monospace">${esc(P[pi].mod)}</td><td class="num">${fmt(P[pi].loc, 2)}</td>` : `<td>${esc(P[pi].g)}</td><td>${esc(P[pi].desc)}</td>`}
       <td class="num">${r.prot.np[i]}</td><td class="num">${fmtFC(c.fc[i])}</td><td class="num">${fmtP(c.p[i])}</td><td class="num">${fmtP(c.padj[i])}</td><td class="num">${fmt(c.mf[i], 2)}</td><td>${callTxt(c.call[i])}</td>
       <td class="ev">${[addedWhy(pi), x.onoff[i] ? "one side only" : ""].filter(Boolean).map(esc).join("; ")}</td></tr>`; }).join("")}</table></div></div>
     <div id="cmpprot" style="flex:1;min-width:380px"></div>`;
@@ -473,12 +475,12 @@ function cmpHeatmap(box, r, k) {
       b += `<rect x="${lab + xj * cw}" y="${top + y * ch}" width="${cw - .5}" height="${Math.max(1, ch - .3)}" fill="${col(z)}" data-hprot="${pi}" style="cursor:pointer" data-tip="<b>${esc(P[pi].gene || P[pi].acc)}</b> · ${esc(sLabel(INPUT.cols[a]))}<br>z ${fmt(z, 2)} · log2 ${fmt(r.prot.M[i * m + a], 2)}${r.meas[i * m + a] ? "" : "<br><i>not measured</i>"}"/>`; }); });
   const H = top + ro.length * ch + 30;
   box.style.display = "flex"; box.style.gap = "10px"; box.style.alignItems = "flex-start";
-  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Heatmap${big ? "" : popBtn("cmp")}<span class="help" data-tip="z-score of the processed log2 value per protein (row) across the samples shown; rows and samples are ordered by average-linkage clustering. Red above the protein's mean, blue below; grey = no value.">?</span></h4>
+  box.innerHTML = `<div class="card" style="width:${W + 20}px"><h4>Heatmap${big ? "" : popBtn("cmp")}<span class="help" data-tip="z-score of the processed log2 value per ${ROW.one} (row) across the samples shown; rows and samples are ordered by average-linkage clustering. Red above the row's mean, blue below; grey = no value.">?</span></h4>
     <div class="acts" style="padding:4px 10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap">Proteins
       <select id="hmrows">${Object.entries({ this: "called in this comparison", any: "called in any comparison", starred: "starred" }).map(([v, l]) => `<option value="${v}" ${v === mode ? "selected" : ""}>${l}</option>`).join("")}</select>
       Samples <select id="hmcols"><option value="comp" ${scope === "comp" ? "selected" : ""}>this comparison's</option><option value="all" ${scope === "all" ? "selected" : ""}>all${st.showSPQC ? " (with SPQC)" : ""}</option></select>
-      <span class="ev">${ids.length.toLocaleString()} proteins${capped ? " (the 400 with the lowest p)" : ""}${HZ ? ` · <b>zoomed</b>: rows ${HZ.a + 1}–${HZ.b + 1} <button class="btn" data-hmunzoom style="padding:0 6px">Reset zoom</button>` : ids.length > 1 ? " · drag down the rows to zoom in" : ""}</span></div>
-    ${ids.length ? `<div id="hmbox" style="position:relative;cursor:ns-resize" data-w="${W}">${QC_.svg(W, H, b)}</div>` : `<div class="empty">No proteins to show.</div>`}</div><div id="cmpprot" style="flex:1;min-width:380px"></div>`;
+      <span class="ev">${ids.length.toLocaleString()} ${ROW.many}${capped ? " (the 400 with the lowest p)" : ""}${HZ ? ` · <b>zoomed</b>: rows ${HZ.a + 1}–${HZ.b + 1} <button class="btn" data-hmunzoom style="padding:0 6px">Reset zoom</button>` : ids.length > 1 ? " · drag down the rows to zoom in" : ""}</span></div>
+    ${ids.length ? `<div id="hmbox" style="position:relative;cursor:ns-resize" data-w="${W}">${QC_.svg(W, H, b)}</div>` : `<div class="empty">No ${ROW.many} to show.</div>`}</div><div id="cmpprot" style="flex:1;min-width:380px"></div>`;
   $("#hmrows").onchange = e => { st.hmRows = e.target.value; render(); };
   $("#hmcols").onchange = e => { st.hmCols = e.target.value; render(); };
   $$("[data-hprot]", box).forEach(el => el.onclick = () => { if (!hmDragged) { st.cmpProt = +el.dataset.hprot; render(); } });
@@ -521,10 +523,10 @@ function cmpVenn(box, r, k) {
   b += selV.map((kk, t) => { const [cx, cy] = ctr[t], ty = selV.length === 3 && t === 2 ? cy + R0 + 18 : cy - R0 - 8; return `<text x="${cx}" y="${ty}" text-anchor="middle" style="font-weight:bold;fill:${cs[t]}">${esc(compName(applied[kk]))} (${S[t].size})</text>`; }).join("");
   b += Object.entries(pos).map(([key, [x0, y0]]) => `<text x="${x0}" y="${y0}" text-anchor="middle" data-vreg="${key}" style="font-size:18px;cursor:pointer;font-weight:${st.vennReg === key ? "bold" : "normal"};text-decoration:${st.vennReg === key ? "underline" : "none"}" data-tip="click for the list">${counts[key] || 0}</text>`).join("");
   const reg = st.vennReg && st.vennReg.length === selV.length ? st.vennReg : null, list = reg ? [...all].filter(i => region(i) === reg) : [];
-  const tbl = reg ? `<h4 style="border-top:1px solid #ddd">${list.length} proteins: ${selV.map((kk, t) => (reg[t] === "1" ? "in " : "not in ") + compName(applied[kk])).map(esc).join(", ")}</h4>
-    <div style="max-height:${isBig(box) ? "calc(95vh - 520px)" : "320px"};overflow:auto"><table class="grid" style="width:100%"><tr><th>Gene</th><th>Protein group</th><th>Description</th>${selV.map(kk => `<th>FC ${esc(compName(applied[kk]))}</th>`).join("")}</tr>
-    ${list.slice(0, 500).map(i => `<tr data-cprot="${rows[i]}" style="cursor:pointer"><td><b>${esc(P[rows[i]].gene)}</b></td><td>${esc(P[rows[i]].g)}</td><td>${esc(P[rows[i]].desc)}</td>${selV.map(kk => `<td class="num">${fmtFC(r.comps[kk].fc[i])}</td>`).join("")}</tr>`).join("")}</table></div>` : `<div class="plotnote">Click a number for its proteins.</div>`;
-  box.innerHTML = `<div class="card" style="width:${W + 260}px"><h4>Venn: proteins called (${dir === "any" ? "up or down" : dir})${isBig(box) ? "" : popBtn("cmp")}<span class="help" data-tip="Proteins called in each comparison with the current cutoffs. Up to three comparisons.">?</span></h4>${picks}${QC_.svg(W, H, b)}${tbl}</div>`;
+  const tbl = reg ? `<h4 style="border-top:1px solid #ddd">${list.length} ${ROW.many}: ${selV.map((kk, t) => (reg[t] === "1" ? "in " : "not in ") + compName(applied[kk])).map(esc).join(", ")}</h4>
+    <div style="max-height:${isBig(box) ? "calc(95vh - 520px)" : "320px"};overflow:auto"><table class="grid" style="width:100%"><tr>${PHOS ? "<th>Phosphopeptide</th><th>Modified sequence</th><th>Localization</th>" : "<th>Gene</th><th>Protein group</th><th>Description</th>"}${selV.map(kk => `<th>FC ${esc(compName(applied[kk]))}</th>`).join("")}</tr>
+    ${list.slice(0, 500).map(i => `<tr data-cprot="${rows[i]}" style="cursor:pointer">${PHOS ? `<td><b>${esc(P[rows[i]].gene)}</b></td><td style="font-family:monospace">${esc(P[rows[i]].mod || "")}</td><td class="num">${fmt(P[rows[i]].loc, 2)}</td>` : `<td><b>${esc(P[rows[i]].gene)}</b></td><td>${esc(P[rows[i]].g)}</td><td>${esc(P[rows[i]].desc)}</td>`}${selV.map(kk => `<td class="num">${fmtFC(r.comps[kk].fc[i])}</td>`).join("")}</tr>`).join("")}</table></div>` : `<div class="plotnote">Click a number for its ${ROW.many}.</div>`;
+  box.innerHTML = `<div class="card" style="width:${W + 260}px"><h4>Venn: ${ROW.many} called (${dir === "any" ? "up or down" : dir})${isBig(box) ? "" : popBtn("cmp")}<span class="help" data-tip="${ROW.Many === "Protein groups" ? "Proteins" : ROW.Many} called in each comparison with the current cutoffs. Up to three comparisons.">?</span></h4>${picks}${QC_.svg(W, H, b)}${tbl}</div>`;
   bindVenn(box, selV);
   $$("[data-vreg]", box).forEach(el => el.onclick = () => { st.vennReg = el.dataset.vreg; render(); });
   $$("[data-cprot]", box).forEach(el => el.onclick = () => { st.cmpProt = +el.dataset.cprot; st.cmpTab = "volcano"; render(); });

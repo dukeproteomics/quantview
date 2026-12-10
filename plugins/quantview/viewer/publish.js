@@ -2,7 +2,8 @@
    the methods text written from the settings actually applied, the settings tree with what was accepted, and the exports (Excel through
    the R engine, laid out like the DPDP app's Final_<norm>_stats.xlsx; tab-separated files offline; the session file).
    Spliced into viewer.js by build.py at the PUBLISH marker; shares its state and helpers. ---------- */
-const PUB_TABS = [["data", "Final data"], ["pep", "Peptide data"], ["methods", "Methods"], ["settings", "Settings"], ["export", "Export"]];
+// phospho file: the Final data rows are the (phospho)peptides already, so there is no separate Peptide data table (user, 2026-12-10: no protein rollup)
+const PUB_TABS = [["data", "Final data"], ...(PHOS ? [] : [["pep", "Peptide data"]]), ["methods", "Methods"], ["settings", "Settings"], ["export", "Export"]];
 
 /* phospho files: Publish reports only the phosphopeptides (DPDP: "test and report only the PTM peptides"); the same result with the
    other peptide rows taken out (cached per result) */
@@ -102,7 +103,7 @@ function pubData(box, r) {
       return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.html ? c.html(v) : c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
   const big = isBig(box);
   box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;${big ? "flex:1;min-width:0" : ""}">
-    <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} ${ROWW()}<span class="help" data-tip="The processed protein values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the protein view; ★ stars a protein. The Export tab writes this table (and more) to Excel.">?</span>${big ? "" : popBtn("pub:data")}</h4>
+    <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} ${ROWW()}<span class="help" data-tip="The processed ${PHOS ? "phosphopeptide" : "protein"} values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the ${PHOS ? "phosphopeptide" : "protein"} view; ★ stars a${PHOS ? " phosphopeptide" : " protein"}. The Export tab writes this table (and more) to Excel.">?</span>${big ? "" : popBtn("pub:data")}</h4>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:4px 10px">
         <input id="pubq" placeholder="Search accession, gene, description, organism" value="${esc(st.pubQ || "")}" style="width:300px">
         <select id="pubf">${fl.map(([k, l]) => `<option value="${k}" ${k === f ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -208,13 +209,13 @@ function methodsText(r) {
     : im.method === "perseus" ? `Missing values. Missing values were imputed from a normal distribution down-shifted by ${im.shift} SD with a width of ${im.width} SD of each sample's measured values (as in Perseus).`
     : `Missing values. Missing values were imputed with ${IMPS[im.method]}.`);
   const ro = p.rollup;
-  out.push(`Protein quantities. ${ro.method === "limpa" ? "Protein quantities and their standard errors were estimated from the precursors with DPC-Quant (limpa)."
+  if (PHOS) out.push(`Phosphopeptide quantities. The analysis was at the peptide level, with no protein rollup: each peptide, defined by protein group and modified sequence, is the sum of its precursors' intensities. Only phosphopeptides were tested and reported (${pl(r.prot.rows.filter(pi => P[pi].phos).length, "phosphopeptide")}; adjusted p over the phosphopeptides only). A phosphopeptide was localized when each of its sites had a localization probability of at least 0.75 (the highest over runs and precursors).`);
+  else out.push(`Protein quantities. ${ro.method === "limpa" ? "Protein quantities and their standard errors were estimated from the precursors with DPC-Quant (limpa)."
     : ro.method === "sum" ? "Protein intensities are the sum of their precursors' intensities." : ro.method === "topn" ? `Protein intensities are the mean of their ${ro.topn} most intense precursors.`
     : ro.method === "maxlfq" ? "Protein intensities were estimated with the MaxLFQ algorithm." : ro.method === "medpolish" ? "Protein intensities were estimated by median polish of their precursors." : `Protein intensities: ${ROLLS[ro.method]}.`} ${pl(r.prot.rows.length, "protein group")} were quantified.`);
-  if (PHOS) out.push(`Phosphopeptides. The analysis was at the peptide level: precursors were rolled up (as above, "protein" meaning peptide) to peptides, defined by protein group and modified sequence, and only phosphopeptides were tested and reported (adjusted p over the phosphopeptides only). A phosphopeptide was localized when each of its sites had a localization probability of at least 0.75 (the highest over runs and precursors).`);
   const s = p.stats, comps = pubComps(r);
   const test = s.test === "dpcde" ? "limma moderated t-tests with precision weights from the DPC-Quant standard errors (limpa dpcDE)" : s.test === "moderated" ? "limma moderated t-tests" : "Welch's t-tests";
-  if (comps.length) out.push(`Statistics. Groups were compared with ${test}; p-values were adjusted for multiple testing with the Benjamini-Hochberg method. A protein was tested when it was measured in at least ${Math.round(100 * s.mf)}% of the samples on at least one side (missing factor ${s.mf}), and called changed at a fold change of at least ${s.fc} and ${s.adj ? "a BH-adjusted" : "a"} p-value of at most ${s.p}. ` +
+  if (comps.length) out.push(`Statistics. Groups were compared with ${test}; p-values were adjusted for multiple testing with the Benjamini-Hochberg method. A ${PHOS ? "phosphopeptide" : "protein"} was tested when it was measured in at least ${Math.round(100 * s.mf)}% of the samples on at least one side (missing factor ${s.mf}), and called changed at a fold change of at least ${s.fc} and ${s.adj ? "a BH-adjusted" : "a"} p-value of at most ${s.p}. ` +
     comps.map(({ cp, c }) => { const sz = side => cols.filter(j => [].concat(side).includes(sGroup(j).name)).length;
       return `${compName(cp)} (${sz(cp.num)} v ${sz(cp.den)} samples): ${c.tested.toLocaleString()} tested, ${c.up.toLocaleString()} higher and ${c.down.toLocaleString()} lower in ${[].concat(cp.num).join("+")}`; }).join("; ") + ".");
   if (PWR) out.push(pwMethods());
@@ -306,7 +307,7 @@ function exportSheets(r, want) {
     ...INPUT.groups.map(g => Nm(`${g.name} CV`, gcv(g.name)))] });
   // processed peptides, as DPDP's peptide_<norm> (Rollup: precursor_impute_<norm> summed per peptide): the filtered, normalized, imputed
   // precursors summed per peptide (protein + stripped sequence), with their count and Detected_Imputed; empty where nothing was there to sum
-  if (want.ppep) { const list = pepTable(r);
+  if (want.ppep && !PHOS) { const list = pepTable(r);
     const pv = (e, a) => e.v[a] > 0 ? (lin ? e.v[a] : Math.log2(e.v[a])) : NaN;
     sheets.push({ name: "Normalized Peptide Data", cols: [...pinfo(list.map(e => e.p)), S_("Sequence", list.map(e => PR.seqs[e.s])), S_("Position", list.map(e => PR.pos?.[e.s] ? String(PR.pos[e.s]) : "")),
       Nm("Precursors", list.map(e => e.n), "i"), S_("Detected_Imputed", list.map(e => e.det)),
@@ -342,9 +343,9 @@ function pubExport(box, r) {
     <p><b>Tables</b> (as the DPDP app's Final stats workbook)</p>
     <label style="display:block;margin:3px 0"><input type="checkbox" checked disabled> Sample info (labels, groups, report columns, normalization factors)</label>
     ${ck("prec", `Raw precursor data (${N.toLocaleString()} rows, the report's values)`, "large: about 1 s per 10,000 rows to write")}
-    ${ck("pep", "Raw peptide data (sum of the raw precursors)")}
+    ${ck("pep", PHOS ? "Raw peptide data by stripped sequence (sum of the raw precursors, phospho and not)" : "Raw peptide data (sum of the raw precursors)")}
     ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} ${ROWW()}, group CVs)`)}
-    ${ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
+    ${PHOS ? "" : ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
     ${PWR ? ck("pw", `Pathway (${esc(PWR.made)}, STRING ${esc(PWR.string?.version)}): About, and per comparison the Up / Down terms, GSEA, GO topGO, GO slim and the network proteins (as DPDP's Pathway_STRING workbook)`) : `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Pathway: not run yet (Pathway view)</label>`}
     ${PHR ? ck("ph", `Phospho (${esc(PHR.made)}, kinase-library ${esc(PHR.kinase_library?.version)}): About, and per comparison the Up / Down kinase tables (Ser/Thr, Tyr), motifs, sites and phosphopeptides (as DPDP's Phospho_motifs workbook)`) : PR.site ? `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Phospho: not run yet (Phospho view)</label>` : ""}

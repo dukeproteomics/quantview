@@ -130,6 +130,13 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   Normalization defaults to the phospho precursors (ptmRun is always phospho when PHOS). Publish lists only the phosphopeptides
   (repRows) with Sites, Modified sequence, Localization; the methods say so. Pathway is off in phospho files (user: pathway analysis
   doesn't make sense for phosphopeptides) and points to Phospho. Settings key gets ":pep"; stars reset when rows change kind.
+  No protein rollup (user, 2026-12-10: "precursors should get rolled up to peptide by summing only"): in PHOS the rollup is
+  fixed to sum (ROLL_OPTS; coupleLimpa forces it, also on restored settings), limpa is not offered (IMP_OPTS; DPC-Quant is a
+  protein model), defaults Perseus + sum + moderated t (engine and offline), no rollup "Compare all methods", PHOS texts in the
+  recommendations. Labels go through ROW (one / many / Many / rollTo) and rowName(q) (gene + site + modified sequence +
+  localization): Process metrics, CV / precursors-per plots and the metrics (rowUse) count phosphopeptides only; Compare table,
+  tooltips, panel (precursors of the peptide, no peptide plot), heatmap, Venn say phosphopeptide; LEVELS = Peptides (modified /
+  stripped sequence); Publish has no Peptide data tab or ppep sheet, methods "Phosphopeptide quantities".
   The Phospho view POSTs /api/phospho {settings, peps (tested phosphopeptides: id, acc, gene, site, loc), comps (per applied
   comparison the tested phosphopeptides' fc, p, padj, call)}; the job makes the sites (one per site, most significant peptide),
   UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library (Python with
