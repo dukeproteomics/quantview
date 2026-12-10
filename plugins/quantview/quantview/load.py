@@ -71,10 +71,57 @@ def read_spectronaut_pivot(path, det):
     ann = {}
     for c in ("PG.ProteinGroups", "PG.ProteinAccessions", "PG.Genes", "PG.Organisms", "PG.ProteinDescriptions",
               "PG.ProteinNames", "PG.Qvalue", "PEP.StrippedSequence", "PEP.IsProteinGroupSpecific", "EG.PrecursorId",
-              "EG.ModifiedSequence", "EG.GlobalPrecursorQvalue", "PEP.PeptidePosition"):
+              "EG.ModifiedSequence", "EG.GlobalPrecursorQvalue", "PEP.PeptidePosition", "EG.ProteinPTMLocations"):
         ann[c] = df[c] if c in df else pd.Series([""] * len(df))
+    if "PG.ProteinGroups" not in df and "PG.ProteinAccessions" in df:   # some exports (11485) have only the accessions column
+        ann["PG.ProteinGroups"] = df["PG.ProteinAccessions"]
     out["ann"] = ann
+    pc = [find(r, ".EG.PTMProbabilities [Phospho (STY)]") for r in runs]
+    if any(pc):
+        out["phospho"] = phospho_sites(df["EG.ModifiedSequence"], ann["EG.ProteinPTMLocations"], [df[c] for c in pc if c])
     return out
+
+
+PHOS = "[Phospho (STY)]"
+
+
+def phospho_sites(mods, locs, probs):
+    """Phospho sites and localization per precursor, as the DPDP app (Shiny_Data.R localize_summary):
+    site = EG.ProteinPTMLocations of the first protein without the C / M entries (S48,T52; protein positions);
+    lp = for each phospho residue the highest EG.PTMProbabilities value over the runs (the probabilities are listed for the
+    peptide's S / T / Y residues in order). Non-phospho precursors: "" and []."""
+    P = [p.to_numpy() for p in probs]
+    site, lp = [], []
+    for i, ms in enumerate(mods):
+        ms = str(ms)
+        if PHOS not in ms:
+            site.append(""); lp.append([]); continue
+        loc = str(locs.iat[i]).split(";")[0].strip("()")
+        site.append(",".join(x for x in loc.split(",") if re.match(r"^[STY]\d+$", x)))
+        idx, k, j = [], -1, 0     # index among the S/T/Y residues of each phospho residue
+        s_ = ms.strip("_")
+        while j < len(s_):
+            ch = s_[j]
+            if ch == "[":
+                e = s_.index("]", j)
+                if s_[j:e + 1] == PHOS:
+                    idx.append(k)
+                j = e + 1; continue
+            if ch in "STY":
+                k += 1
+            j += 1
+        best = None
+        for col in P:
+            v = str(col[i])
+            if not v or v in MISSING:
+                continue
+            try:
+                x = [float(t) for t in v.split(";")]
+            except ValueError:
+                continue
+            best = x if best is None else [max(a, b) for a, b in zip(best, x)]
+        lp.append([round(best[t], 3) if best is not None and 0 <= t < len(best) else 0.0 for t in idx])
+    return {"site": site, "lp": lp}
 
 
 def read_report(path):

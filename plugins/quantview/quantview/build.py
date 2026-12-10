@@ -80,6 +80,8 @@ def assemble(rep, setup):
         "prec": {"n": n, "p": pidx.astype(int).tolist(), "s": sidx.astype(int).tolist(), "seqs": useq.tolist(), "pos": upos,
                  "mod": mods, "z": z, "u": spec},
     }
+    if rep.get("phospho"):   # phospho sites and localization per precursor (the Phospho view)
+        data["prec"]["site"] = rep["phospho"]["site"]; data["prec"]["lp"] = rep["phospho"]["lp"]
     return data, Q.ravel(), rt16.ravel(), u8
 
 
@@ -93,6 +95,7 @@ def _b64gz(b):
 DESIGN_RX = re.compile(r'<script type="application/json" id="qn-design">.*?</script>\n?', re.S)
 RESULTS_RX = re.compile(r'<script type="application/octet-stream" id="qn-results">[^<]*</script>\n?')
 PATHWAY_RX = re.compile(r'<script type="application/octet-stream" id="qn-pathway">[^<]*</script>\n?')   # Pathway results (engine/server.R)
+PHOSPHO_RX = re.compile(r'<script type="application/octet-stream" id="qn-phospho">[^<]*</script>\n?')   # Phospho results (engine/server.R)
 
 
 def saved_results(path):
@@ -101,14 +104,14 @@ def saved_results(path):
     if not os.path.exists(path):
         return ""
     html = open(path, encoding="utf-8").read()
-    return "".join(m.group(0) for rx in (DESIGN_RX, RESULTS_RX, PATHWAY_RX) for m in [rx.search(html)] if m)
+    return "".join(m.group(0) for rx in (DESIGN_RX, RESULTS_RX, PATHWAY_RX, PHOSPHO_RX) for m in [rx.search(html)] if m)
 
 
 def write_html(data, f32, u16, u8, out_path, keep_results=True):
     html = open(os.path.join(VIEWER, "viewer.html"), encoding="utf-8").read()
     css = open(os.path.join(VIEWER, "viewer.css"), encoding="utf-8").read()
     rd = lambda f: open(os.path.join(VIEWER, f), encoding="utf-8").read()
-    viewer = rd("viewer.js").replace("/*COMPARE*/", rd("compare.js")).replace("/*PATHWAY*/", rd("pathway.js")).replace("/*PUBLISH*/", rd("publish.js"))   # Compare shares the viewer's scope
+    viewer = rd("viewer.js").replace("/*COMPARE*/", rd("compare.js")).replace("/*PATHWAY*/", rd("pathway.js")).replace("/*PHOSPHO*/", rd("phospho.js")).replace("/*PUBLISH*/", rd("publish.js"))   # Compare shares the viewer's scope
     js = "\n".join([*(rd(f) for f in ("charts.js", "stats.js", "process.js", "engine.js")), viewer])
     worker = "\n".join(rd(f) for f in ("stats.js", "process.js", "worker.js"))   # the processing chain, run off the UI thread
     blob = json.dumps(data, separators=(",", ":")).encode()

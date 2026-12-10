@@ -19,7 +19,7 @@
     <div class="menu">View
       <div class="dropdown">
         <div data-act="view-load">Load Data</div><div data-act="view-organize">Organize</div><div data-act="view-qc">Quality Control</div>
-        <div data-act="view-process">Process</div><div data-act="view-compare">Compare</div><div data-act="view-pathway">Pathway</div><div data-act="view-publish">Publish</div>
+        <div data-act="view-process">Process</div><div data-act="view-compare">Compare</div><div data-act="view-pathway">Pathway</div><div data-act="view-phospho">Phospho</div><div data-act="view-publish">Publish</div>
         <hr><div data-act="toggle-spqc"><span class="chk" id="chk-spqc"></span>Show SPQC Samples in Plots</div>
         <div data-act="toggle-contam"><span class="chk" id="chk-contam"></span>Hide Contaminants</div><div data-act="contam-list">Contaminant List...</div>
       </div></div>
@@ -51,6 +51,7 @@
       <div class="navbtn" data-view="process"><svg viewBox="0 0 48 40"><g fill="#fff" stroke="#3d85c6" stroke-width="2"><rect x="2" y="13" width="10" height="14" rx="2"/><rect x="19" y="13" width="10" height="14" rx="2"/><rect x="36" y="13" width="10" height="14" rx="2"/></g><path d="M12 20 H19 M29 20 H36" stroke="#3d85c6" stroke-width="2.5"/><path d="M5 22 l2 2 l3 -5" stroke="#2e8b2e" stroke-width="2" fill="none"/></svg><span>Process</span></div>
       <div class="navbtn" data-view="compare"><svg viewBox="0 0 48 40"><g fill="#bbb"><circle cx="22" cy="30" r="2"/><circle cx="26" cy="31" r="2"/><circle cx="20" cy="26" r="2"/><circle cx="28" cy="27" r="2"/></g><g fill="#7fc15f"><circle cx="10" cy="12" r="2.5"/><circle cx="38" cy="9" r="2.5"/><circle cx="40" cy="15" r="2.5"/></g><g fill="#f2a600"><circle cx="14" cy="20" r="2.5"/><circle cx="34" cy="21" r="2.5"/></g><path d="M4 36 H44 M24 36 V4" stroke="#888"/></svg><span>Compare</span></div>
       <div class="navbtn" data-view="pathway"><svg viewBox="0 0 48 40"><g stroke="#999" stroke-width="1.5"><line x1="10" y1="10" x2="24" y2="20"/><line x1="24" y1="20" x2="38" y2="9"/><line x1="24" y1="20" x2="16" y2="33"/><line x1="24" y1="20" x2="36" y2="31"/><line x1="10" y1="10" x2="16" y2="33"/></g><circle cx="10" cy="10" r="4.5" fill="#d9534f"/><circle cx="38" cy="9" r="4" fill="#d9534f"/><circle cx="24" cy="20" r="5.5" fill="#f2a600"/><circle cx="16" cy="33" r="4" fill="#5b8fd1"/><circle cx="36" cy="31" r="4.5" fill="#5b8fd1"/></svg><span>Pathway</span></div>
+      <div class="navbtn" data-view="phospho"><svg viewBox="0 0 48 40"><circle cx="24" cy="20" r="11" fill="#fff" stroke="#945ecf" stroke-width="2"/><text x="24" y="25" text-anchor="middle" font-size="14" font-weight="bold" fill="#945ecf" font-family="sans-serif">P</text><g stroke="#945ecf" stroke-width="2"><line x1="24" y1="9" x2="24" y2="3"/><line x1="24" y1="31" x2="24" y2="37"/><line x1="13" y1="20" x2="6" y2="20"/><line x1="35" y1="20" x2="42" y2="20"/></g></svg><span>Phospho</span></div>
       <div class="navbtn" data-view="publish"><svg viewBox="0 0 48 40"><rect x="10" y="3" width="28" height="34" fill="#fff" stroke="#666"/><g stroke="#3d85c6" stroke-width="2"><line x1="14" y1="10" x2="34" y2="10"/><line x1="14" y1="16" x2="34" y2="16"/><line x1="14" y1="22" x2="28" y2="22"/></g><rect x="14" y="26" width="10" height="7" fill="#f2a600"/></svg><span>Publish</span></div>
     </div>
     <div id="views">
@@ -60,6 +61,7 @@
       <div class="view" id="view-process"></div>
       <div class="view" id="view-compare"></div>
       <div class="view" id="view-pathway"></div>
+      <div class="view" id="view-phospho"></div>
       <div class="view" id="view-publish"></div>
     </div>
   </div>

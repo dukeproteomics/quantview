@@ -118,7 +118,25 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   peptide, Up = phosphoprotein / cytosol / stress granule; 887 GSEA sets at FDR 0.05.
   Publish: Excel sheets Pathway About, C<n> Up / Down / GSEA / GO topGO / GO slim / network (export option pw); a Pathway paragraph
   in the methods; the Final data table gets a GO slim column and a GO category filter (Scaffold's GO columns and GO filter).
-  Not built: DPDP's Step 12 phospho (Kinase Library, logos, motif-x) needs site-level comparisons, which QuantView doesn't make yet.
+- Phospho (viewer/phospho.js at the PHOSPHO marker; engine/phospho.R, copied from DPDP pipeline/phospho_motifs.R + steps/12_phospho.R +
+  options/12_phospho.R, and engine/kinase_library_run.py from pipeline/kinase_library_run.py; user 2026-12-10: "build the phospho step
+  like DPDP"). Needs a phospho report: build reads EG.ProteinPTMLocations (first protein, S/T/Y entries = prec.site) and
+  EG.PTMProbabilities [Phospho (STY)] (per phospho residue the highest probability over the runs = prec.lp; DPDP app localize_summary).
+  The page makes the phosphopeptides (protein group + modified sequence; loc = min over sites of the max over precursors; DPDP
+  Local2 = Y when loc >= cutoff) and POSTs /api/phospho {id, params = st.proc, settings, pk per precursor, peps, comps}; the server
+  takes the applied chain's imputed precursors (qv_run, cached) and a callr job sums them per phosphopeptide (limpa DPC-Quant when the
+  rollup is limpa), tests only phosphopeptides with the Compare test (qv_stats), makes the sites (one per site, most significant
+  peptide), UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library
+  (Python with kinase_library: QUANTVIEW_KL_PYTHON, DPDP_KL_PYTHON, <repo>/.venv-kl (git-ignored; python3 -m venv .venv-kl &&
+  .venv-kl/bin/pip install kinase-library), /srv/dpdp/venv), logos and motif-x. Result: <file>.phospho.json and block qn-phospho
+  (kept by rebuilds). Tabs: Kinases (volcano by family + table, Up/Down, Ser/Thr / Tyr; click = the kinase's predicted substrates
+  (sites whose top-rank kinases include it, from site_kinases) on the site volcano), Sites (volcano + table + site view: the site's
+  phosphopeptides v the protein per sample, centred), Logo (residue x position heatmap), Motifs, Overview. Pop-out st.pop = "ph".
+  Publish: Excel Phospho About, C<n> Up/Down kin ST/Y, motifs, sites, phosphopeptides (export option ph); methods paragraph.
+  11485 (1050 v DMSO, limpa chain): 64,400 phosphopeptides, 34,853 localized sites (682 Up, 1,014 Down), 84 s; Down = GCN2, GRK2/3/4,
+  PLK3 (acidophilic), logo R at +1 / P depleted, motif-x sR; Up: no kinase at FDR 0.1.
+  Build fix found on 11485: some exports have no PG.ProteinGroups column; load.py falls back to PG.ProteinAccessions (before, every
+  precursor was one protein group).
 - Publish (viewer/publish.js, spliced at the PUBLISH marker): Final data (the protein table of the applied chain: info, precursors,
   sample values log2 / intensity, FC, p, BH p and call per comparison; search, filter, sort, star, paging; the protein view),
   Methods (text written from the applied settings and the result; copy / .txt), Settings (tree of every step with its Accept

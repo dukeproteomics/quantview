@@ -203,6 +203,7 @@ function methodsText(r) {
     comps.map(({ cp, c }) => { const sz = side => cols.filter(j => [].concat(side).includes(sGroup(j).name)).length;
       return `${compName(cp)} (${sz(cp.num)} v ${sz(cp.den)} samples): ${c.tested.toLocaleString()} tested, ${c.up.toLocaleString()} higher and ${c.down.toLocaleString()} lower in ${[].concat(cp.num).join("+")}`; }).join("; ") + ".");
   if (PWR) out.push(pwMethods());
+  if (PHR) out.push(phMethods());
   out.push(`Software. Processed with QuantView ${D.meta.version}${ENGINE && !r.saved ? ` and its R engine (R ${ENGINE.r}; ${Object.entries(ENGINE.packages).map(([k, v]) => `${k} ${v}`).join(", ")})` : r.saved ? " (R engine results saved into the file)" : " (in-browser processing)"}.`);
   return out;
 }
@@ -300,6 +301,7 @@ function exportSheets(r, want) {
       Nm(`${nm}_FC`, ok(c.fc)), Nm(`${nm}_log2FC`, ok(Array.from(c.fc, f => f > 0 ? Math.log2(f) : -Math.log2(-f)))), Nm(`${nm}_pval`, ok(c.p), "p"), Nm(`${nm}_adjpval`, ok(c.padj), "p"),
       Nm(`${nm}_MF`, c.mf), Nm(`${nm}_CV_N`, c.cvN), Nm(`${nm}_CV_D`, c.cvD), S_(`${nm}_Stats`, Array.from(c.call, x => x > 0 ? "Up" : x < 0 ? "Down" : ""))] }); });
   if (want.pw && PWR) sheets.push(...pwSheets(S_, Nm));   // Pathway (STRING, GSEA, topGO, GO slim, network)
+  if (want.ph && PHR) sheets.push(...phSheets(S_, Nm));   // Phospho (Kinase Library, motif-x, sites, phosphopeptides)
   if (want.params) {
     const p = st.proc, kv = [];
     const walk = (pre, o) => Object.entries(o).forEach(([k, v]) => v && typeof v === "object" && !Array.isArray(v) ? walk(pre + k + ".", v) : kv.push([pre + k, typeof v === "object" ? JSON.stringify(v) : String(v)]));
@@ -315,7 +317,7 @@ function tsv(sheet) {
   return lines.join("\n");
 }
 function pubExport(box, r) {
-  const W = { prec: true, pep: true, final: true, ppep: true, comps: true, pw: true, params: true, ...(st.expWant || {}) }, comps = pubComps(r);
+  const W = { prec: true, pep: true, final: true, ppep: true, comps: true, pw: true, ph: true, params: true, ...(st.expWant || {}) }, comps = pubComps(r);
   const notAcc = Object.keys(STEPS).filter(k => !isAccepted(k));
   const ck = (k, l, tip) => `<label style="display:block;margin:3px 0" ${tip ? `data-tip="${esc(tip)}"` : ""}><input type="checkbox" data-ew="${k}" ${W[k] ? "checked" : ""}> ${l}</label>`;
   box.innerHTML = `<div class="card" style="max-width:820px"><h4>Export</h4><div style="padding:8px 14px">
@@ -328,6 +330,7 @@ function pubExport(box, r) {
     ${ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
     ${PWR ? ck("pw", `Pathway (${esc(PWR.made)}, STRING ${esc(PWR.string?.version)}): About, and per comparison the Up / Down terms, GSEA, GO topGO, GO slim and the network proteins (as DPDP's Pathway_STRING workbook)`) : `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Pathway: not run yet (Pathway view)</label>`}
+    ${PHR ? ck("ph", `Phospho (${esc(PHR.made)}, kinase-library ${esc(PHR.kinase_library?.version)}): About, and per comparison the Up / Down kinase tables (Ser/Thr, Tyr), motifs, sites and phosphopeptides (as DPDP's Phospho_motifs workbook)`) : PR.site ? `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Phospho: not run yet (Phospho view)</label>` : ""}
     ${ck("params", "Parameters and methods text")}
     <p>Protein values as <select id="expsc"><option value="int">intensity (as DPDP)</option><option value="log2" ${st.expScale === "log2" ? "selected" : ""}>log2</option></select></p>
     <p>${ENGINE ? `<button class="btn primary" id="expx">Write the Excel file</button> <span class="ev">next to the .html, and downloaded here</span>`
