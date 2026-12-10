@@ -27,6 +27,7 @@ const QW = (() => {
   function packInput(inp) {
     const blocks = { Q: inp.Q, prot: inp.prot, rt: Float32Array.from(inp.rt), contam: inp.contam };
     for (const [k, v] of Object.entries(inp.normSubsets)) blocks["ns." + k] = v;
+    if (inp.test) blocks.test = inp.test;   // phospho files: which rows are tested
     return pack({ n: inp.n, m: inp.m, groups: inp.groups, nProt: inp.nProt, version: inp.version, id: inp.id }, blocks);
   }
   /* an R result -> the same object the JS chain returns */

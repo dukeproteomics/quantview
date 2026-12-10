@@ -1,6 +1,6 @@
 /* ---------- Phospho (user, 2026-12-10: "build the phospho step like DPDP"). DPDP's Step 12 (chosen with the user on 2026-11-13), run
-   by the R engine (engine/phospho.R, copied from the DPDP pipeline): the phosphopeptides of the applied chain (summed precursors, or
-   limpa), tested with the applied Compare settings (only phosphopeptides, as DPDP's PTM rule), then for each comparison the Up and
+   by the R engine (engine/phospho.R, copied from the DPDP pipeline). In phospho files the rows of the whole analysis are peptides and
+   Compare tests only the phosphopeptides (viewer.js PHOS; DPDP's Peptide output and PTM rule); this view takes, for each comparison, the Up and
    the Down sites against the tested sites: Kinase Library kinase enrichment (Ser/Thr and Tyr), enrichment logos, motif-x motifs,
    and the sites with their 15-residue windows and top kinases. QuantView adds: the site volcano, a kinase's predicted substrates
    (click a kinase), the site view (its phosphopeptides against the protein), an overview across comparisons, Excel sheets and the
@@ -14,21 +14,6 @@ if (ENGINE && PR.site) try { const j = await (await fetch("api/phospho", { cache
   if (!j.running && j.made && (!PHR || !PHR.made || j.made.slice(0, 16) >= PHR.made.slice(0, 16))) { const t = await fetch("api/phospho?result=1", { cache: "no-store" }); if (t.ok) PHR = await t.json(); }
   if (j.running) phWatch(); } catch (e) { }
 
-/* the phosphopeptides of the file: protein group + modified sequence (DPDP's peptide key); per site the highest localization
-   probability over the runs and the precursors, the peptide localized when every site reaches the cutoff (DPDP Local2 = "Y") */
-let PHPEP = null;
-function phPeps() {
-  if (PHPEP) return PHPEP;
-  const pk = new Int32Array(N).fill(-1), key = new Map(), peps = { pi: [], mod: [], site: [], loc: [], acc: [], gene: [] }, lp = [];
-  for (let i = 0; i < N; i++) { const md = PR.mod[i]; if (!md || !/\[Phospho/.test(md)) continue;
-    const kk = PR.p[i] + "|" + md; let k = key.get(kk);
-    if (k == null) { k = peps.pi.length; key.set(kk, k); const q = P[PR.p[i]];
-      peps.pi.push(PR.p[i]); peps.mod.push(md); peps.site.push(PR.site[i] || ""); peps.acc.push(String(q.acc || q.g || "").split(/[;,]/)[0]); peps.gene.push(q.gene || ""); lp.push((PR.lp[i] || []).slice()); }
-    else { const a = lp[k], b = PR.lp[i] || []; for (let t = 0; t < b.length; t++) a[t] = Math.max(a[t] ?? 0, b[t]); if (!peps.site[k] && PR.site[i]) peps.site[k] = PR.site[i]; }
-    pk[i] = k; }
-  peps.loc = lp.map(a => a.length ? Math.min(...a) : 0);
-  return (PHPEP = { pk, peps });
-}
 const phDefaults = () => ({ localized: true, locMin: 0.75, hits: "calls", pType: "adjusted", pCut: 0.05, fcCut: 1.5, klRank: 15, klFdr: 0.1, motifMin: 20, motifSig: 1e-6 });
 const phS = () => ({ ...phDefaults(), ...(st.ph || {}) });
 const phSig = () => JSON.stringify([st.proc.filter, st.proc.norm, st.proc.impute, st.proc.rollup, st.proc.stats]);
@@ -46,12 +31,14 @@ function phWatch() {
 const phProgress = j => `<div class="small"><b>Running</b> (${j.seconds ?? 0} s) <span class="ev">· a few minutes (UniProt the first time, then the Kinase Library); you can keep working</span></div>
   <pre class="small" style="max-height:150px;overflow:auto;background:#f6f6f6;padding:4px;margin:4px 0;white-space:pre-wrap">${esc(PA(j.progress).slice(-8).join("\n"))}</pre>`;
 
-async function phRun() {
-  const comps = (st.proc.stats.comps || []).filter((cp, k) => PROC.res?.comps?.[k]);
-  if (!comps.length) { alert("Apply at least one comparison in Compare first."); return; }
-  const { pk, peps } = phPeps(), s = phS();
-  const q = { id: INPUT.id, params: st.proc, settings: { ...s, sig: phSig() }, pk: Array.from(pk), peps,
-    comps: comps.map(cp => ({ name: compName(cp), num: [].concat(cp.num), den: [].concat(cp.den) })) };
+async function phRun() {   // the tested phosphopeptides of every applied comparison (rows = peptides in phospho files)
+  const r = PROC.res, rows = Array.from(r.prot.rows), comps = st.proc.stats.comps || [];
+  const cs = comps.map((cp, k) => { const c = r.comps?.[k]; if (!c) return null; const ii = []; for (let i = 0; i < rows.length; i++) if (c.keepMF[i] && P[rows[i]].phos) ii.push(i);
+    return { name: compName(cp), rows: ii.map(i => rows[i]), fc: ii.map(i => c.fc[i]), p: ii.map(i => c.p[i]), padj: ii.map(i => c.padj[i]), call: ii.map(i => c.call[i] || 0) }; }).filter(Boolean);
+  if (!cs.length) { alert("Apply at least one comparison in Compare first."); return; }
+  const ids = [...new Set(cs.flatMap(c => c.rows))].sort((a, b) => a - b);
+  const peps = { id: ids, acc: ids.map(pi => String(P[pi].acc || P[pi].g || "").split(/[;,]/)[0]), gene: ids.map(pi => P[pi].gname || ""), site: ids.map(pi => P[pi].site || ""), loc: ids.map(pi => P[pi].loc) };
+  const q = { settings: { ...phS(), sig: phSig() }, peps, comps: cs };
   const res = await fetch("api/phospho", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(q) });
   const j = await res.json(); if (!res.ok) { alert("Phospho: " + (j.error || res.status)); return; }
   PHJ = { running: true, progress: ["Starting"], seconds: 0 }; render(); phWatch();
@@ -60,7 +47,7 @@ async function phRun() {
 /* ---------- the view ---------- */
 function renderPhospho() {
   const v = $("#view-phospho"); if (!INPUT) procInit();
-  const r = PROC.res, s = phS(), comps = st.proc.stats.comps || [], running = !!PHJ?.running, has = !!PR.site;
+  const r = PROC.res, s = phS(), comps = st.proc.stats.comps || [], running = !!PHJ?.running, has = PHOS;
   if (!PH_TABS.some(t => t[0] === st.phTab)) st.phTab = "kin";
   const nComp = comps.filter((cp, k) => r?.comps?.[k]).length;
   const ck = (k, l, tip) => `<label style="display:block;margin:2px 0" ${tip ? `data-tip="${esc(tip)}"` : ""}><input type="checkbox" data-ph="${k}" ${s[k] ? "checked" : ""}> ${l}</label>`;
@@ -68,13 +55,13 @@ function renderPhospho() {
   const sl = (k, opts) => `<select data-ph="${k}">${opts.map(([a, b]) => `<option value="${a}" ${String(s[k]) === String(a) ? "selected" : ""}>${b}</option>`).join("")}</select>`;
   const sec = (t, note, body) => `<div style="border-top:1px solid #ddd;margin-top:6px;padding-top:4px"><b>${t}</b>${note ? `<div class="ev small" style="margin:2px 0">${note}</div>` : ""}${body}</div>`;
   let info = "";
-  if (has) { const { peps } = phPeps(), nl = peps.loc.filter(x => x >= s.locMin).length;
-    info = `${peps.pi.length.toLocaleString()} phosphopeptides in the file; ${nl.toLocaleString()} localized at ≥ ${s.locMin}.`; }
+  if (has) { const ph = P.filter(q => q.phos), nl = ph.filter(q => q.loc >= s.locMin).length;
+    info = `${ph.length.toLocaleString()} phosphopeptides in the file; ${nl.toLocaleString()} localized at ≥ ${s.locMin}.`; }
   const stale = PHR && PHR.settings?.sig && PHR.settings.sig !== phSig();
   const left = `<div class="pane" style="width:360px"><div class="pane-title">Phospho <span class="ev">kinases, logos, motifs; Up and Down separately</span></div>
     <div class="pane-body small">
       ${!has ? `<div class="yellowbox small">This file has no phospho sites (Spectronaut's EG.PTMProbabilities [Phospho (STY)] and EG.ProteinPTMLocations columns). Phospho runs need a phospho search report; rebuild the file if it was made before the Phospho view existed.</div>` : ""}
-      ${sec("Phosphopeptides", "Each phosphopeptide (protein group + modified sequence) from the applied processing: its precursors summed (limpa's DPC-Quant when the rollup is limpa), and only phosphopeptides tested, with the Compare test and cutoffs (DPDP's peptide output for PTM runs).", `<div class="ev">${info}</div>`)}
+      ${sec("Phosphopeptides", "This file has phospho localization, so the whole analysis is at the peptide level: the rows are peptides (protein group + modified sequence; Process rolls the precursors up to them) and Compare tests only the phosphopeptides (DPDP's Peptide output for PTM runs). This view uses Compare's calls.", `<div class="ev">${info}</div>`)}
       ${sec("Sites", "Every site of the tested phosphopeptides, one row per site; a site on several peptides takes the most significant one. Windows of 15 residues from UniProt (first accession of the group).",
         ck("localized", "Localized sites only", "Only phosphopeptides whose every site reaches the localization cutoff (highest EG.PTMProbabilities over the runs and precursors; DPDP Local2 = Y).") +
         `<div class="fgrid"><label>Localization ≥</label><span>${nm("locMin", 0.05)}</span><label>Which sites are hits</label><span>${sl("hits", [["calls", "the Compare calls"], ["custom", "custom cutoffs"]])}</span>
@@ -88,7 +75,7 @@ function renderPhospho() {
       ${!ENGINE ? `<div class="yellowbox small" style="margin-top:6px">Needs the R engine (<code>python3 -m quantview serve</code>); the file shows the last saved result.</div>` : ""}
       ${has && !nComp ? `<div class="yellowbox small" style="margin-top:6px">Apply a comparison in Compare first.</div>` : ""}
       <div id="phprog">${running ? phProgress(PHJ) : PHJ?.error ? `<div class="yellowbox small" style="margin-top:6px"><b>The last run failed:</b> ${esc(PHJ.error)}</div>` : ""}</div>
-      ${PHR ? `<div class="ev small" style="margin-top:6px">Result: ${esc(PHR.made)} · kinase-library ${esc(PHR.kinase_library?.version)} · ${PHR.n_peptides?.toLocaleString()} phosphopeptides (${PHR.rollup === "limpa" ? "limpa DPC-Quant" : "summed precursors"}) · windows for ${PHR.windows?.with_window?.toLocaleString()} of ${PHR.windows?.sites?.toLocaleString()} sites</div>` : ""}
+      ${PHR ? `<div class="ev small" style="margin-top:6px">Result: ${esc(PHR.made)} · kinase-library ${esc(PHR.kinase_library?.version)} · ${PHR.n_peptides?.toLocaleString()} tested phosphopeptides · windows for ${PHR.windows?.with_window?.toLocaleString()} of ${PHR.windows?.sites?.toLocaleString()} sites</div>` : ""}
       ${stale ? `<div class="yellowbox small" style="margin-top:6px">The processing or the comparisons changed since this result was made: run it again.</div>` : ""}
       <div class="ev small" style="margin-top:6px">Only the UniProt accessions are sent to rest.uniprot.org (sequences, kept on this computer); the Kinase Library runs locally.</div>
     </div></div>`;
@@ -221,15 +208,14 @@ function phSites(box, r, c) {
 function phSiteView(el, r, c) {
   if (!el || st.phSite == null) return;
   const x = phSitesOf(c)[st.phSite]; if (!x) return;
-  const mm = INPUT.m, cols = INPUT.cols, { pk } = phPeps(), ids = new Set(), P_ = PHR.peps, pos = new Map(PA(P_.id).map((id, j) => [id, j]));
-  PA(P_.id).forEach((id, j) => { if (PA(P_.pi)[j] === x.pi && String(PA(P_.site)[j]).split(",").includes(x.site)) ids.add(id); });
-  const ser = [];
-  if (r?.keep) { const acc = new Map(); [...ids].forEach(id => acc.set(id, new Float64Array(mm)));
-    for (let t = 0; t < r.keep.length; t++) { const k = pk[r.keep[t]]; if (!acc.has(k)) continue; const a = acc.get(k); for (let s = 0; s < mm; s++) { const v = r.Li[t * mm + s]; if (v === v) a[s] += 2 ** v; } }
-    [...acc.entries()].forEach(([id, a]) => { const l = Array.from(a, v => v > 0 ? Math.log2(v) : NaN), f = l.filter(v => v === v), mu = f.reduce((s, v) => s + v, 0) / (f.length || 1);
-      ser.push({ name: PA(P_.mod)[pos.get(id)], v: l.map(v => v - mu), color: ["#c0392b", "#e8743b", "#945ecf", "#19a979"][ser.length % 4] }); });
-    const pr = Array.from(r.prot.rows).indexOf(x.pi);
-    if (pr >= 0) { const l = cols.map((_, s) => r.prot.M[pr * mm + s]), f = l.filter(v => v === v), mu = f.reduce((s, v) => s + v, 0) / (f.length || 1); ser.push({ name: "protein", v: l.map(v => v - mu), color: "#222", dash: "5 3" }); } }
+  const mm = INPUT.m, cols = INPUT.cols, prot = P[x.pi]?.prot, ser = [];
+  if (r?.prot) { const rows = Array.from(r.prot.rows), lin = new Float64Array(mm); let nOther = 0;
+    rows.forEach((pi, i) => { const q = P[pi]; if (q.prot !== prot) return;
+      if (q.phos && String(q.site).split(",").includes(x.site)) { const l = cols.map((_, a) => r.prot.M[i * mm + a]), f = l.filter(v => v === v), mu = f.reduce((s, v) => s + v, 0) / (f.length || 1);
+        ser.push({ name: q.mod, v: l.map(v => v - mu), color: ["#c0392b", "#e8743b", "#945ecf", "#19a979"][ser.length % 4] }); }
+      else if (!q.phos) { nOther++; for (let a = 0; a < mm; a++) { const v = r.prot.M[i * mm + a]; if (v === v) lin[a] += 2 ** v; } } });
+    if (nOther) { const l = Array.from(lin, v => v > 0 ? Math.log2(v) : NaN), f = l.filter(v => v === v), mu = f.reduce((s, v) => s + v, 0) / (f.length || 1);
+      ser.push({ name: `protein (its ${nOther} non-phospho peptide${nOther === 1 ? "" : "s"}, summed)`, v: l.map(v => v - mu), color: "#222", dash: "5 3" }); } }
   const W = Math.max(520, Math.min(900, el.clientWidth - 30)), H = 260, m = { l: 50, r: 10, t: 10, b: 70 }, all = ser.flatMap(s => s.v.filter(v => v === v));
   let svg = "";
   if (ser.length && all.length) { const lo = Math.min(-1, ...all), hi = Math.max(1, ...all), fr = QC_.catFrame(W, H, m, cols.map(j => sLabel(j)), lo, hi, "log2, centred", { colors: cols.map(j => sColor(j)) });
@@ -238,10 +224,10 @@ function phSiteView(el, r, c) {
       g += `<path d="M${pts.join("L")}" fill="none" stroke="${s.color}" stroke-width="2" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""}/>`;
       s.v.forEach((v, a) => { if (v === v) g += `<circle cx="${fr.Xc(a)}" cy="${fr.Y(v)}" r="3" fill="${s.color}" data-tip="${esc(s.name)}<br>${esc(sLabel(cols[a]))}: ${fmt(v, 2)}"/>`; }); });
     svg = QC_.svg(W, H, g) + `<div class="small" style="padding:0 6px">${ser.map(s => `<span style="margin-right:12px;white-space:nowrap"><span style="display:inline-block;width:16px;border-top:2px ${s.dash ? "dashed" : "solid"} ${s.color};vertical-align:middle"></span> ${esc(s.name)}</span>`).join("")}</div>`; }
-  const k = (st.proc.stats.comps || []).findIndex(cp => compName(cp) === c.name), C = k >= 0 ? r?.comps?.[k] : null, pr = r ? Array.from(r.prot.rows).indexOf(x.pi) : -1;
-  el.innerHTML = phCard(`${esc(x.gene || x.acc)} ${esc(x.site)} <span class="ev">${esc(x.acc)}</span>`, "The site's phosphopeptides (each the sum of its imputed precursors in the applied processing; centred on their mean) and the protein's processed values (dashed), per sample. If the site only follows the protein, the protein's amount, not its phosphorylation, changed.",
-    `<div style="padding:4px 10px">${phWin(x.window)} · FC ${fmtFC(x.fc)} · p ${fmtP(x.p)} · BH p ${fmtP(x.padj)} ${callTxt(x.call)} · ${x.peptides} phosphopeptide${x.peptides === 1 ? "" : "s"}${C && pr >= 0 ? ` · protein: FC ${fmtFC(C.fc[pr])}, p ${fmtP(C.p[pr])} ${callTxt(C.call[pr] || 0)}` : ""}<br>Top kinases: ${esc(x.top) || "–"}
-      <button class="btn" data-phprot="${x.pi}" style="margin-left:8px">Protein view</button> <button class="btn" data-phsclose>Close</button></div>${svg || `<div class="ev" style="padding:6px 10px">The precursors of this site are not in the current result.</div>`}<div id="phpv"></div>`);
+  const k = (st.proc.stats.comps || []).findIndex(cp => compName(cp) === c.name);
+  el.innerHTML = phCard(`${esc(x.gene || x.acc)} ${esc(x.site)} <span class="ev">${esc(x.acc)}</span>`, "The site's phosphopeptides (processed values of the applied chain, centred on their mean) and, dashed, the protein estimated from its non-phospho peptides in the same samples (summed). If the site only follows the protein, the protein's amount, not its phosphorylation, changed. In an enriched sample the non-phospho peptides are few and less reliable.",
+    `<div style="padding:4px 10px">${phWin(x.window)} · FC ${fmtFC(x.fc)} · p ${fmtP(x.p)} · BH p ${fmtP(x.padj)} ${callTxt(x.call)} · ${x.peptides} phosphopeptide${x.peptides === 1 ? "" : "s"}<br>Top kinases: ${esc(x.top) || "–"}
+      <button class="btn" data-phprot="${x.pi}" style="margin-left:8px">Peptide view</button> <button class="btn" data-phsclose>Close</button></div>${svg || `<div class="ev" style="padding:6px 10px">This site's phosphopeptides are not in the current result.</div>`}<div id="phpv"></div>`);
   $("[data-phsclose]", el).onclick = () => { st.phSite = null; render(); };
   $("[data-phprot]", el).onclick = () => { st.cmpProt = x.pi; st.phProt = true; render(); };
   if (st.phProt && st.cmpProt === x.pi && r) protPanel($("#phpv"), r, k >= 0 ? k : null);
@@ -310,7 +296,7 @@ function phOver(box) {
 function phSheets(S_, Nm) {
   const R = PHR, s = R.settings || {}, sh = [], pc = PA(R.comps);
   const about = [["Made", R.made], ["Kinase Library", `kinase-library ${R.kinase_library?.version}`], ["Method", `percentile rank, top ${R.kinase_library?.rank} kinases per site; Fisher's exact (BH), Up or Down v unchanged sites`],
-    ["Phosphopeptides", `${R.n_peptides} (protein group + modified sequence), ${R.rollup === "limpa" ? "limpa DPC-Quant" : "sum of the imputed precursors"}; only phosphopeptides tested`],
+    ["Phosphopeptides", `${R.n_peptides} tested (protein group + modified sequence; the Final data sheet has their values and stats)`],
     ["Localization", s.localized ? `sites of phosphopeptides whose every site has probability >= ${s.locMin}` : "every site"], ["Sequences", "UniProt (first accession), 15-residue windows"],
     ["Background", "tested sites of the comparison (logos, motif-x); unchanged sites (Kinase Library)"],
     ["Hits", s.hits === "custom" ? `custom: ${s.pType} p <= ${s.pCut}, |FC| >= ${s.fcCut}` : "the Compare calls"], ["motif-x", `min ${s.motifMin} occurrences, p < ${s.motifSig}`],
@@ -328,16 +314,12 @@ function phSheets(S_, Nm) {
     sh.push({ name: `${C} sites`, cols: [S_("Accession", rows.map(x => x.acc)), S_("Gene", rows.map(x => x.gene)), S_("Site", rows.map(x => x.site)), S_("Window", rows.map(x => x.window || "")),
       Nm("FC", rows.map(x => x.fc)), Nm("p", rows.map(x => x.p), "p"), Nm("BH p", rows.map(x => x.padj), "p"), S_("Call", rows.map(x => x.call > 0 ? "Up" : x.call < 0 ? "Down" : "")),
       Nm("Phosphopeptides", rows.map(x => x.peptides), "i"), S_("Top kinases (percentile)", rows.map(x => x.top))] });
-    const pp = c.peptides, ids = PA(pp.pep), pos = new Map(PA(R.peps.id).map((id, j) => [id, j])), g = (f, id) => PA(R.peps[f])[pos.get(id)];
-    sh.push({ name: `${C} phosphopeptides`, cols: [S_("Accession", ids.map(id => P[g("pi", id)]?.acc || "")), S_("Gene", ids.map(id => P[g("pi", id)]?.gene || "")), S_("Modified sequence", ids.map(id => g("mod", id))),
-      S_("Sites", ids.map(id => g("site", id))), Nm("Localization", ids.map(id => g("loc", id))), Nm("FC", PA(pp.fc)), Nm("p", PA(pp.p), "p"), Nm("BH p", PA(pp.padj), "p"),
-      S_("Call", PA(pp.call).map(x => x > 0 ? "Up" : x < 0 ? "Down" : ""))] });
   });
   return sh;
 }
 function phMethods() {
   const R = PHR, s = R.settings || {};
-  return `Phosphosite analysis. Phosphopeptides (protein group and modified sequence) were ${R.rollup === "limpa" ? "estimated from their precursors with limpa's DPC-Quant" : "the sum of their imputed precursors"} and only phosphopeptides were tested, with the comparison's test and cutoffs. ` +
+  return `Phosphosite analysis. The analysis was at the peptide level (protein group and modified sequence) and only phosphopeptides were tested. ` +
     `${s.localized ? `Sites of phosphopeptides whose every site had a localization probability ≥ ${s.locMin} (highest over runs and precursors) were kept, ` : "Every site was kept, "}one row per site (the most significant phosphopeptide), with 15-residue windows from UniProt. ` +
     `For each comparison the ${s.hits === "custom" ? `sites passing ${s.pType} p ≤ ${s.pCut} and fold change ≥ ${s.fcCut}` : "sites called up and down"} were tested separately: kinase enrichment with the Kinase Library ${R.kinase_library?.version} (Johnson et al. 2023; Yaron-Barir et al. 2024; a site counts as a kinase's substrate when the kinase ranks in its top ${R.kinase_library?.rank} by percentile; Fisher's exact test, BH, against the unchanged sites), ` +
     `enrichment logos (binomial, against every tested S/T site, Bonferroni 0.05) and motif-x (re-implemented; at least ${s.motifMin} occurrences, p < ${s.motifSig}, against the tested sites).`;

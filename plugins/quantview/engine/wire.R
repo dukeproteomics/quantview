@@ -51,7 +51,7 @@ wire_input <- function(msg) {
   ns <- list(); for (nm in grep("^ns\\.", names(b), value = TRUE)) ns[[sub("^ns\\.", "", nm)]] <- b[[nm]]
   rt <- b$rt; rt[is.nan(rt)] <- NA
   list(Q = matrix(b$Q, n, m, byrow = TRUE), n = n, m = m, groups = groups, prot = b$prot, nProt = h$nProt, rt = rt,
-       normSubsets = ns, contam = b$contam, version = h$version, id = h$id)
+       normSubsets = ns, contam = b$contam, test = b$test, version = h$version, id = h$id)
 }
 
 # a chain result -> the browser's result message (the same fields as the JS worker's result)

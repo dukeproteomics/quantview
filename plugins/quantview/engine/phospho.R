@@ -2,14 +2,11 @@
 # edited there): pipeline/phospho_motifs.R (UniProt sequences, site windows, enrichment logos, motif-x), pipeline/steps/12_phospho.R
 # + options/12_phospho.R (the analysis, chosen with the user on 2026-11-13) and pipeline/kinase_library_run.py (engine/).
 #
-# DPDP runs Step 12 on its Peptide-output stats; QuantView's chain ends at proteins, so this job first makes the phosphopeptide
-# level the way DPDP does for PTM runs:
-#   - each phosphopeptide (protein group + modified sequence) is the sum of its imputed precursors (charge states; DPDP
-#     collapse_precursor_ptm_raw), or limpa's DPC-Quant estimate when the chain's rollup is limpa (DPDP 08_rollup);
-#   - only phosphopeptides are tested (DPDP 10_stats PTM rule, 2026-11-05: adj p over the PTM peptides only), with the applied
-#     Compare test, cutoffs and missing factor (chain.R qv_stats);
-#   - localization (DPDP app localize_summary / rollup_local): per site the highest probability over the runs and the precursors;
-#     a peptide is localized when every phospho site reaches the cutoff (Local2 = "Y").
+# DPDP runs Step 12 on its Peptide-output stats. QuantView does the same: in phospho files (localization columns) its rows are peptides
+# (protein group + modified sequence; summed precursors or limpa, as DPDP for PTM runs) and Compare tests only the phosphopeptides
+# (DPDP 10_stats PTM rule: adj p over the PTM peptides only), so the page sends each comparison's tested phosphopeptides with their
+# localization (DPDP app localize_summary / rollup_local: per site the highest probability over runs and precursors; localized when
+# every site reaches the cutoff, Local2 = "Y").
 # Then, per comparison, Up and Down sites against the tested sites: Kinase Library kinase enrichment, enrichment logos, motif-x.
 # Only UniProt accessions go to rest.uniprot.org (sequences, cached); the Kinase Library runs locally. Background job (server.R).
 
@@ -112,35 +109,25 @@ kl_python <- function(root) {
   NA_character_
 }
 
-# ---------------------------------------------------------------- the phosphopeptide level (QuantView; DPDP's Peptide output for PTM runs)
-# q$Li / q$Lf: the chain's imputed / filtered log2 values of the kept phospho precursors; q$pk: their phosphopeptide (0-based index
-# into q$peps). Returns the rollup and one qv_stats result per comparison.
-qv_phospho_stats <- function(q) {
-  Li <- q$Li; Lf <- q$Lf; pk <- q$pk
-  meth <- if (identical(q$rollup$method, "limpa")) "limpa" else "sum"
-  R <- qv_rollup(list(method = meth), Li, pk, if (meth == "limpa") q$dpc else NULL)
-  meas <- unname(rowsum(1L * !is.na(Lf), pk)[as.character(R$rows), , drop = FALSE] > 0)
-  ng <- Filter(function(g) !isTRUE(g$spqc), q$groups)
-  CS <- lapply(q$comps, function(cp) qv_stats(q$stats, R, meas, ng, cp))
-  list(R = R, meas = meas, comps = CS, rollup = meth)
-}
-
-# one row per site of the tested phosphopeptides (DPDP phospho_sites): a site on several peptides takes the most significant one
-phospho_sites <- function(pep, S, s) {
-  t <- which(S$keepMF & !is.na(S$p))
-  call <- if (identical(s$hits, "custom")) { pv <- if (identical(s$pType, "raw")) S$p else S$padj
-    ifelse(!is.na(pv) & pv <= s$pCut & S$fc >= s$fcCut, 1L, ifelse(!is.na(pv) & pv <= s$pCut & S$fc <= -s$fcCut, -1L, 0L)) } else S$call
-  ok <- t[nzchar(pep$site[t]) & (!isTRUE(s$localized) | pep$loc[t] >= s$locMin)]
-  locs <- strsplit(pep$site[ok], ",", fixed = TRUE); n <- lengths(locs)
-  d <- data.frame(pr = rep(ok, n), site = unlist(locs), stringsAsFactors = FALSE)
+# ---------------------------------------------------------------- sites of the tested phosphopeptides
+# In phospho files QuantView's rows are peptides (protein group + modified sequence) and Compare tests only the phosphopeptides (the
+# chain: summed precursors or limpa, DPDP's Peptide output for PTM runs), so the page sends each comparison's tested phosphopeptides.
+# One row per site (DPDP phospho_sites): a site on several peptides takes the most significant one.
+phospho_sites <- function(pep, cp, s) {
+  pr <- match(as.integer(cp$rows), as.integer(pep$id)); fc <- as.numeric(cp$fc); p <- as.numeric(cp$p); padj <- as.numeric(cp$padj)
+  call <- if (identical(s$hits, "custom")) { pv <- if (identical(s$pType, "raw")) p else padj
+    ifelse(!is.na(pv) & pv <= s$pCut & fc >= s$fcCut, 1L, ifelse(!is.na(pv) & pv <= s$pCut & fc <= -s$fcCut, -1L, 0L)) } else as.integer(cp$call)
+  ok <- which(!is.na(pr) & nzchar(pep$site[pr]) & (!isTRUE(s$localized) | pep$loc[pr] >= s$locMin))
+  locs <- strsplit(pep$site[pr[ok]], ",", fixed = TRUE); n <- lengths(locs)
+  d <- data.frame(k = rep(ok, n), site = unlist(locs), stringsAsFactors = FALSE)
   d <- d[grepl("^[STY][0-9]+$", d$site), , drop = FALSE]
-  d$acc <- pep$acc[d$pr]; d$gene <- pep$gene[d$pr]; d$pi <- pep$pi[d$pr]
-  d$fc <- S$fc[d$pr]; d$p <- S$p[d$pr]; d$padj <- S$padj[d$pr]; d$call <- call[d$pr]
+  r <- pr[d$k]; d$acc <- pep$acc[r]; d$gene <- pep$gene[r]; d$pi <- pep$id[r]
+  d$fc <- fc[d$k]; d$p <- p[d$k]; d$padj <- padj[d$k]; d$call <- call[d$k]
   d$residue <- substr(d$site, 1, 1); d$pos <- as.integer(substring(d$site, 2)); d$key <- paste(d$acc, d$site)
   cnt <- table(d$key)
   d <- d[order(is.na(d$p), d$p), , drop = FALSE]; d <- d[!duplicated(d$key), , drop = FALSE]
   d$peptides <- as.integer(cnt[d$key])
-  list(sites = d, call = call, localized = length(ok), tested = length(t))
+  list(sites = d, call = call, localized = length(ok), tested = length(pr), up = sum(call > 0), down = sum(call < 0))
 }
 
 qv_phospho <- function(q, cache_dir, prog = function(msg) cat(msg, "\n")) {
@@ -149,15 +136,8 @@ qv_phospho <- function(q, cache_dir, prog = function(msg) cat(msg, "\n")) {
   py <- kl_python(q$root)
   if (is.na(py)) stop("The kinase-library Python package was not found: python3 -m venv .venv-kl && .venv-kl/bin/pip install kinase-library (in ", q$root, "), or set QUANTVIEW_KL_PYTHON.")
   pep <- q$peps
-  prog(sprintf("Phosphopeptides: %d from %d precursors (%s); testing %d comparison%s", length(pep$pi), nrow(q$Li),
-               if (identical(q$rollup$method, "limpa")) "limpa DPC-Quant" else "summed precursors", length(q$comps), if (length(q$comps) == 1) "" else "s"))
-  ST <- qv_phospho_stats(q)
-  rows <- ST$R$rows + 1L   # phosphopeptides with a value (1-based into pep)
-  P1 <- lapply(pep, function(v) v[rows])
-  SS <- lapply(seq_along(q$comps), function(k) { S <- ST$comps[[k]]; if (is.null(S)) return(NULL)
-    x <- phospho_sites(P1, S, s); x$S <- S; x$name <- q$comps[[k]]$name; x })
-  SS <- Filter(Negate(is.null), SS)
-  if (!length(SS)) stop("No usable comparison (check the groups on each side in Compare).")
+  prog(sprintf("%d tested phosphopeptides, %d comparison%s", length(pep$id), length(q$comps), if (length(q$comps) == 1) "" else "s"))
+  SS <- lapply(q$comps, function(cp) { x <- phospho_sites(pep, cp, s); x$name <- cp$name; x })
   acc <- unique(unlist(lapply(SS, function(x) x$sites$acc)))
   prog(sprintf("Sites: %s; sequences of %d proteins from UniProt (cached)", paste(vapply(SS, function(x) nrow(x$sites), 1L), collapse = " / "), length(acc)))
   seqs <- uniprot_sequences(acc, file.path(cache_dir, "uniprot.fasta"))
@@ -190,19 +170,12 @@ qv_phospho <- function(q, cache_dir, prog = function(msg) cat(msg, "\n")) {
     w$top <- vapply(W, function(z) { t <- top[[z]]; if (is.null(t)) "" else paste(vapply(t, function(k) sprintf("%s (%s)", k[[1]], k[[2]]), ""), collapse = ", ") }, "", USE.NAMES = FALSE)
     w$kin <- vapply(W, function(z) { t <- KL$site_kinases[[z]]; if (is.null(t)) "" else paste(unlist(t), collapse = ",") }, "", USE.NAMES = FALSE)
     w <- w[order(w$call == 0, w$p), , drop = FALSE]
-    S <- x$S
-    tp <- which(S$keepMF & !is.na(S$p))   # the tested phosphopeptides (for the Excel sheet and the peptide volcano)
     list(name = nm, tested = x$tested, localized = x$localized, sites = nrow(d), with_window = nrow(w), up = per_dir$up, down = per_dir$down,
-         kinases = KL$comparisons[[nm]], test = S$test,
+         kinases = KL$comparisons[[nm]], peptides = list(up = x$up, down = x$down),
          site_table = list(acc = w$acc, gene = w$gene, pi = w$pi, site = w$site, window = w$window, fc = signif(w$fc, 4), p = signif(w$p, 3), padj = signif(w$padj, 3),
-                           call = w$call, peptides = w$peptides, top = w$top, kin = w$kin),
-         peptides = list(pep = rows[tp] - 1L, fc = signif(S$fc[tp], 4), p = signif(S$p[tp], 3), padj = signif(S$padj[tp], 3), call = x$call[tp],
-                         up = sum(x$call[tp] > 0), down = sum(x$call[tp] < 0)))
+                           call = w$call, peptides = w$peptides, top = w$top, kin = w$kin))
   })
-  used <- sort(unique(unlist(lapply(comps, function(c) c$peptides$pep)))) + 1L
   list(made = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), seconds = round(as.numeric(Sys.time() - t0, units = "secs")),
-       settings = s, kinase_library = list(version = KL$version, rank = KL$rank, method = KL$method), kinases = kin,
-       rollup = ST$rollup, n_peptides = length(pep$pi), n_precursors = nrow(q$Li),
-       peps = list(id = used - 1L, pi = pep$pi[used], mod = pep$mod[used], site = pep$site[used], loc = pep$loc[used]),
+       settings = s, kinase_library = list(version = KL$version, rank = KL$rank, method = KL$method), kinases = kin, n_peptides = length(pep$id),
        windows = list(sites = tot, with_window = tot - miss), comps = comps)
 }

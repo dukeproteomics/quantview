@@ -65,6 +65,12 @@ async function pwRun(r) {
 /* ---------- the view ---------- */
 function renderPathway() {
   const v = $("#view-pathway"); if (!INPUT) procInit();
+  if (PHOS) {   // user, 2026-12-10: "I'm not sure that the pathway analysis makes sense when we have a phosphopeptide analysis"
+    v.innerHTML = `<div class="pane grow"><div class="pane-title">Pathway</div><div class="pane-body"><div class="empty" style="max-width:640px;margin:30px auto;text-align:left">
+      <p><b>Not used for a phosphopeptide analysis.</b> This file has phospho localization, so its rows are phosphopeptides. STRING, GSEA and GO describe proteins: a protein with one site up and another down, or a site change that only follows the protein's amount, has no clear meaning there.</p>
+      <p>The <a href="#" data-act="view-phospho">Phospho view</a> asks the site-level question instead: which kinases' substrates, logos and motifs are enriched among the Up and the Down sites.</p></div></div></div>`;
+    return;
+  }
   const r = PROC.res, s = pwS(r), comps = st.proc.stats.comps || [], running = !!PWJ?.running;
   if (!PW_TABS.some(t => t[0] === st.pwTab)) st.pwTab = "ora";
   const nComp = comps.filter((cp, k) => r?.comps?.[k]).length;

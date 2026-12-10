@@ -451,7 +451,8 @@ const QP = (() => {
   }
 
   /* ---------- stats on the protein table ---------- */
-  function stats(p, prot, meas, m, groups, cp = { num: [p.num], den: [p.den] }) {   // cp: one comparison; several groups on a side are pooled
+  // test: per row of the protein table's index (P), 1 = tested; phospho files test only the phosphopeptides (DPDP's PTM rule)
+  function stats(p, prot, meas, m, groups, cp = { num: [p.num], den: [p.den] }, test = null) {   // cp: one comparison; several groups on a side are pooled
     const nn = [].concat(cp.num), dn = [].concat(cp.den), GN = groups.filter(g => nn.includes(g.name)), GD = groups.filter(g => dn.includes(g.name));
     if (!GN.length || !GD.length || nn.some(x => dn.includes(x))) return null;
     const gN = { name: GN.map(g => g.name).join("+"), cols: GN.flatMap(g => g.cols) }, gD = { name: GD.map(g => g.name).join("+"), cols: GD.flatMap(g => g.cols) };
@@ -464,10 +465,12 @@ const QP = (() => {
       fc[i] = ratio >= 1 ? ratio : -1 / ratio; cvN[i] = cv(b); cvD[i] = cv(a);
       const fr = cols => cols.reduce((s, j) => s + (meas[i * m + j] ? 1 : 0), 0) / cols.length; mf[i] = Math.max(fr(gN.cols), fr(gD.cols));
     }
-    const t = QT.tests(A, B, p.test === "moderated" ? "moderated" : "welch"), pv = t.map(x => x.p), padj = QT.bh(pv);
+    const t = QT.tests(A, B, p.test === "moderated" ? "moderated" : "welch"), pv = t.map(x => x.p);
+    if (test) for (let i = 0; i < nr; i++) if (!test[prot.rows[i]]) pv[i] = NaN;   // adj p over the tested rows only
+    const padj = QT.bh(pv);
     let up = 0, down = 0, upA = 0, downA = 0; const call = new Int8Array(nr), keepMF = new Uint8Array(nr);
     for (let i = 0; i < nr; i++) {
-      keepMF[i] = mf[i] >= p.mf ? 1 : 0; if (!keepMF[i]) continue;
+      keepMF[i] = mf[i] >= p.mf && (!test || test[prot.rows[i]]) ? 1 : 0; if (!keepMF[i]) continue;
       const pp = p.adj ? padj[i] : pv[i];
       if (pp <= p.p && fc[i] >= p.fc) { call[i] = 1; up++; } else if (pp <= p.p && fc[i] <= -p.fc) { call[i] = -1; down++; }
       if (padj[i] <= p.p && Math.abs(fc[i]) >= p.fc) { if (fc[i] > 0) upA++; else downA++; }
@@ -513,8 +516,8 @@ const QP = (() => {
     });
     const { R, meas } = RR;
     t.rollup = T() - t0; t0 = T();
-    const ng = groups.filter(g => !g.spqc), S = stats(P.stats, R, meas, m, ng);
-    const CS = (P.stats.comps || []).map(cp => stats(P.stats, R, meas, m, ng, cp));
+    const ng = groups.filter(g => !g.spqc), S = stats(P.stats, R, meas, m, ng, undefined, inp.test || null);
+    const CS = (P.stats.comps || []).map(cp => stats(P.stats, R, meas, m, ng, cp, inp.test || null));
     t.stats = T() - t0;
     // copies only: the worker transfers these buffers, the cache keeps its own
     return { keep: Int32Array.from(keep), steps: F.steps, noiseCut: F.noiseCut, noiseAuto: F.noiseAuto, misCut: F.misCut, Lf: Float32Array.from(Lf), Ln: Float32Array.from(N.L),

@@ -122,17 +122,23 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   options/12_phospho.R, and engine/kinase_library_run.py from pipeline/kinase_library_run.py; user 2026-12-10: "build the phospho step
   like DPDP"). Needs a phospho report: build reads EG.ProteinPTMLocations (first protein, S/T/Y entries = prec.site) and
   EG.PTMProbabilities [Phospho (STY)] (per phospho residue the highest probability over the runs = prec.lp; DPDP app localize_summary).
-  The page makes the phosphopeptides (protein group + modified sequence; loc = min over sites of the max over precursors; DPDP
-  Local2 = Y when loc >= cutoff) and POSTs /api/phospho {id, params = st.proc, settings, pk per precursor, peps, comps}; the server
-  takes the applied chain's imputed precursors (qv_run, cached) and a callr job sums them per phosphopeptide (limpa DPC-Quant when the
-  rollup is limpa), tests only phosphopeptides with the Compare test (qv_stats), makes the sites (one per site, most significant
-  peptide), UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library
-  (Python with kinase_library: QUANTVIEW_KL_PYTHON, DPDP_KL_PYTHON, <repo>/.venv-kl (git-ignored; python3 -m venv .venv-kl &&
+  Phospho files are a phosphopeptide analysis (user, 2026-12-10): viewer.js PHOS (prec.site present) turns the rows (P) into
+  peptides (protein group + modified sequence; PROTS = the protein groups, prec.protOf the old index); each row keeps its protein's
+  fields, gene = the label "GENE S48" (gname = the gene), site, mod, seq, loc (min over sites of the max over runs and precursors;
+  DPDP Local2 = Y at >= 0.75), phos. The chain rolls precursors up to these rows and tests only the phosphopeptides (input block
+  "test"; R qv_stats tst / JS stats test: untested rows get p NA, so adj p is over the phosphopeptides only; DPDP's PTM rule).
+  Normalization defaults to the phospho precursors (ptmRun is always phospho when PHOS). Publish lists only the phosphopeptides
+  (repRows) with Sites, Modified sequence, Localization; the methods say so. Pathway is off in phospho files (user: pathway analysis
+  doesn't make sense for phosphopeptides) and points to Phospho. Settings key gets ":pep"; stars reset when rows change kind.
+  The Phospho view POSTs /api/phospho {settings, peps (tested phosphopeptides: id, acc, gene, site, loc), comps (per applied
+  comparison the tested phosphopeptides' fc, p, padj, call)}; the job makes the sites (one per site, most significant peptide),
+  UniProt windows (only accessions sent; cache uniprot.fasta in R_user_dir("quantview", "cache")), Kinase Library (Python with
+  kinase_library: QUANTVIEW_KL_PYTHON, DPDP_KL_PYTHON, <repo>/.venv-kl (git-ignored; python3 -m venv .venv-kl &&
   .venv-kl/bin/pip install kinase-library), /srv/dpdp/venv), logos and motif-x. Result: <file>.phospho.json and block qn-phospho
   (kept by rebuilds). Tabs: Kinases (volcano by family + table, Up/Down, Ser/Thr / Tyr; click = the kinase's predicted substrates
   (sites whose top-rank kinases include it, from site_kinases) on the site volcano), Sites (volcano + table + site view: the site's
-  phosphopeptides v the protein per sample, centred), Logo (residue x position heatmap), Motifs, Overview. Pop-out st.pop = "ph".
-  Publish: Excel Phospho About, C<n> Up/Down kin ST/Y, motifs, sites, phosphopeptides (export option ph); methods paragraph.
+  phosphopeptides v the protein from its non-phospho peptides, per sample, centred), Logo (residue x position heatmap), Motifs, Overview. Pop-out st.pop = "ph".
+  Publish: Excel Phospho About, C<n> Up/Down kin ST/Y, motifs, sites (export option ph; the phosphopeptides are the Final data sheets); methods.
   11485 (1050 v DMSO, limpa chain): 64,400 phosphopeptides, 34,853 localized sites (682 Up, 1,014 Down), 84 s; Down = GCN2, GRK2/3/4,
   PLK3 (acidophilic), logo R at +1 / P depleted, motif-x sR; Up: no kinase at FDR 0.1.
   Build fix found on 11485: some exports have no PG.ProteinGroups column; load.py falls back to PG.ProteinAccessions (before, every

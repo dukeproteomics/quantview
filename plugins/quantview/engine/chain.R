@@ -240,7 +240,8 @@ qv_rollup <- function(p, L, prot, dp = NULL) {
 
 # ---------------------------------------------------------------- statistics (2 groups; FC from linear means, the DPDP rule)
 # cp: one comparison, list(num = group names, den = group names); several groups on one side are pooled (DPDP). Default: p$num v p$den
-qv_stats <- function(p, R, meas, groups, cp = list(num = list(p$num), den = list(p$den))) {
+# tst: per row of R, 1 = tested (phospho files test only the phosphopeptides, DPDP's PTM rule: adj p over those only); NULL = all
+qv_stats <- function(p, R, meas, groups, cp = list(num = list(p$num), den = list(p$den)), tst = NULL) {
   nn <- unlist(cp$num); dn <- unlist(cp$den)
   gN <- Filter(function(g) g$name %in% nn, groups); gD <- Filter(function(g) g$name %in% dn, groups)
   if (!length(gN) || !length(gD) || length(intersect(nn, dn))) return(NULL)
@@ -263,8 +264,9 @@ qv_stats <- function(p, R, meas, groups, cp = list(num = list(p$num), den = list
     else fit <- suppressWarnings(limma::eBayes(limma::lmFit(M[, c(dc, nc)], design)))
     pv <- unname(fit$p.value[, 2])
   }
+  if (!is.null(tst)) pv[tst != 1] <- NA
   padj <- stats::p.adjust(pv, "BH")
-  keep_mf <- mf >= p$mf; pp <- if (isTRUE(p$adj)) padj else pv
+  keep_mf <- mf >= p$mf; if (!is.null(tst)) keep_mf <- keep_mf & tst %in% 1; pp <- if (isTRUE(p$adj)) padj else pv
   sig <- keep_mf & (pp <= p$p) %in% TRUE
   call <- integer(length(fc)); call[sig & fc >= p$fc] <- 1L; call[sig & fc <= -p$fc] <- -1L
   sa <- keep_mf & (padj <= p$p) %in% TRUE & abs(fc) >= p$fc
@@ -307,8 +309,9 @@ qv_run <- function(inp, P) {
     list(R = R, meas = unname(meas), dpc = if (is.null(dp)) NULL else unname(dp$dpc)) })
   R <- RR$R; lap("rollup")
   ng <- Filter(function(g) !g$spqc, groups)
-  S <- qv_stats(P$stats, R, RR$meas, ng)   # the preview comparison (Process)
-  CS <- lapply(P$stats$comps, function(cp) qv_stats(P$stats, R, RR$meas, ng, cp)); lap("stats")   # Compare: every comparison
+  tst <- if (length(inp$test)) inp$test[R$rows + 1] else NULL
+  S <- qv_stats(P$stats, R, RR$meas, ng, tst = tst)   # the preview comparison (Process)
+  CS <- lapply(P$stats$comps, function(cp) qv_stats(P$stats, R, RR$meas, ng, cp, tst)); lap("stats")   # Compare: every comparison
   list(keep = keep, steps = F$steps, noiseCut = F$noiseCut, noiseAuto = F$noiseAuto, misCut = F$misCut, Lf = Lf, Ln = N$L, Li = I$L,
        imp = I$imp, off = N$off, tmm = N$tmm, tmmIn = TRUE, nSubset = length(sub), prot = R, meas = RR$meas, dpc = RR$dpc, stats = S, comps = CS, t = tm)
 }

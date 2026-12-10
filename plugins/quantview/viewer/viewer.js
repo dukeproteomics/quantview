@@ -28,14 +28,34 @@ let UDEF = null;
 try { UDEF = ENGINE ? (await (await fetch("api/defaults", { cache: "no-store" })).json()).defaults : JSON.parse(localStorage.getItem("quantview:defaults") || "null"); } catch (e) { }
 $("#loading").remove();
 
+/* phospho files (Spectronaut localization columns; user, 2026-12-10: "the app can assume that we are staying at the peptide level for a
+   phosphopeptide analysis"): the rows of the analysis are peptides (protein group + modified sequence), as DPDP's Peptide output for
+   PTM runs; only the phosphopeptides are tested (DPDP's PTM rule). Each row keeps its protein's fields (acc, desc, org, flag, g),
+   gene = the label shown everywhere ("GENE S48"; the gene alone in gname), prot = its protein group (PROTS), site, mod, seq, loc
+   (localization: the lowest over its sites of the highest probability over runs and precursors; DPDP Local2 = Y at >= 0.75). */
+const PHOS = !!D.prec.site, PROTS = D.proteins;
+if (PHOS) {
+  const pr = D.prec, key = new Map(), ent = [], lp = [], idx = new Array(pr.n);
+  for (let i = 0; i < pr.n; i++) {
+    const md = pr.mod[i] || "", ph = /\[Phospho/.test(md), kk = pr.p[i] + "|" + (md || pr.seqs[pr.s[i]]);
+    let k = key.get(kk);
+    if (k == null) { k = ent.length; key.set(kk, k); const q = PROTS[pr.p[i]];
+      ent.push({ ...q, gname: q.gene, prot: pr.p[i], seq: pr.seqs[pr.s[i]], mod: md, site: ph ? (pr.site[i] || "") : "", phos: ph }); lp.push(ph ? (pr.lp[i] || []).slice() : null); }
+    else if (ph) { const a = lp[k], b = pr.lp[i] || []; for (let t = 0; t < b.length; t++) a[t] = Math.max(a[t] ?? 0, b[t]); if (!ent[k].site && pr.site[i]) ent[k].site = pr.site[i]; }
+    idx[i] = k;
+  }
+  ent.forEach((e, k) => { e.loc = lp[k] ? (lp[k].length ? Math.min(...lp[k]) : 0) : NaN;
+    e.gene = `${e.gname || e.n || e.acc} ${e.phos ? (e.site || "phospho") : e.seq}`; });
+  pr.protOf = pr.p; pr.p = idx; D.proteins = ent;
+}
 const S = D.samples, m = S.length, N = D.prec.n, P = D.proteins, PR = D.prec;
 const QCODE = U8.subarray(0, N * m), IMP = U8.subarray(N * m, 2 * N * m);
 const PAL = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647", "#8c564b", "#17becf"];
 const SPQC_COL = "#7f7f7f";
-const LEVELS = { protein: "Protein groups", peptide: "Peptides", precursor: "Precursors" };
+const LEVELS = { protein: PHOS ? "Modified peptides" : "Protein groups", peptide: "Peptides", precursor: "Precursors" };
 /* the browser's copy of the analyst's settings: keyed by the experiment and its data, not the build time, so a rebuilt file keeps them
    (until 2026-12-09 the key held the build time and every rebuild started over) */
-const KEY = "quantview:" + (D.meta.name || "") + ":" + N + "x" + m;
+const KEY = "quantview:" + (D.meta.name || "") + ":" + N + "x" + m + (PHOS ? ":pep" : "");   // phospho files: rows are peptides, so their own settings
 function oldKeyState() {   // the newest copy under a former (build-time) key of this experiment
   const pre = "quantview:" + (D.meta.name || "") + ":", ks = [];
   for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(pre) && /\d{4}-\d\d-\d\d \d\d:\d\d$/.test(k)) ks.push(k); }
@@ -56,6 +76,7 @@ try { const sv = JSON.parse(localStorage.getItem(KEY) || oldKeyState() || "null"
    the newer of the two copies wins */
 if (ENGINE) try { const j = await (await fetch("api/state", { cache: "no-store" })).json();
   if (j.state && (j.state.savedAt || 0) > (st.savedAt || 0)) Object.assign(st, j.state); } catch (e) { }
+if ((st.rows || "prot") !== (PHOS ? "pep" : "prot")) { st.stars = []; st.cmpProt = null; st.rows = PHOS ? "pep" : "prot"; }   // stars made on proteins don't apply to peptide rows
 /* results saved into this file by the R engine ("Save results into the file"): the result, its settings and the design.
    The first time a saved version is opened here, its settings and design replace the browser's own; later edits are kept. */
 let SAVED = null;
@@ -98,7 +119,7 @@ function designChanged() {
 let stateTimer = null;
 function persist() {
   st.savedAt = Date.now();
-  const keep = { level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, pp: st.pp, pubTab: st.pubTab, scX: st.scX, scY: st.scY, stage: st.stage, pw: st.pw, pwTab: st.pwTab, pwComp: st.pwComp, pwOnt: st.pwOnt, ph: st.ph, phTab: st.phTab, phComp: st.phComp, phDir: st.phDir, phKt: st.phKt, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
+  const keep = { rows: st.rows, level: st.level, qthr: st.qthr, showSPQC: st.showSPQC, hideContam: st.hideContam, approved: st.approved, design: st.design, proc: st.proc, pdraft: st.pdraft, accepted: st.accepted, stars: st.stars, cmpTab: st.cmpTab, pp: st.pp, pubTab: st.pubTab, scX: st.scX, scY: st.scY, stage: st.stage, pw: st.pw, pwTab: st.pwTab, pwComp: st.pwComp, pwOnt: st.pwOnt, ph: st.ph, phTab: st.phTab, phComp: st.phComp, phDir: st.phDir, phKt: st.phKt, savedSeen: st.savedSeen, contam: st.contam, designSeen: st.designSeen, savedAt: st.savedAt };
   try { localStorage.setItem(KEY, JSON.stringify(keep)); } catch (e) { }
   if (ENGINE) { clearTimeout(stateTimer); stateTimer = setTimeout(() => fetch("api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(keep) })
     .catch(e => console.error("settings not saved next to the file", e)), 400); }
@@ -287,7 +308,8 @@ function dashboard() {
   const ng = new Set(C.inc.map(j => st.design.samples[j].group)).size;
   // one short line in the toolbar (user, 2026-12-09: no info box in the corner); the rest in its tooltip
   const mp = fmt(100 * miss / Math.max(1, R.length * C.inc.length), 1), el = $("#tbstats");
-  el.innerHTML = `${pc.toLocaleString()} proteins · ${pr.toLocaleString()} precursors · ${mp}% missing`;
+  el.innerHTML = PHOS ? `${C.rows.protein.filter(i => P[i].phos).length.toLocaleString()} phosphopeptides (of ${pc.toLocaleString()} modified peptides) · ${pr.toLocaleString()} precursors · ${mp}% missing`
+    : `${pc.toLocaleString()} proteins · ${pr.toLocaleString()} precursors · ${mp}% missing`;
   el.dataset.tip = `<b>${esc(D.meta.name)}</b><br>${C.inc.length} samples in ${ng} groups<br>${pc.toLocaleString()} protein groups · ${pp.toLocaleString()} peptides · ${pr.toLocaleString()} precursors<br>${mp}% of the ${esc(st.level)} values missing (raw, at the q-value cutoff)`;
 }
 /* tooltip */
@@ -653,6 +675,7 @@ const PTM_KINDS = [{ name: "phosphorylation", rx: /\[Phospho/i, pattern: "Phosph
 let PTMRUN;   // the enriched modification, if at least 30% of the precursors carry it
 function ptmRun() {
   if (PTMRUN !== undefined) return PTMRUN; PTMRUN = null;
+  if (PHOS) { let c = 0; for (let i = 0; i < N; i++) if (P[PR.p[i]].phos) c++; return (PTMRUN = { ...PTM_KINDS[0], n: c }); }   // localization columns: always a phospho run (user, 2026-12-10: normalize on the phospho precursors by default)
   for (const k of PTM_KINDS) { let c = 0; for (let i = 0; i < N; i++) if (PR.mod[i] && k.rx.test(PR.mod[i])) c++;
     if (c >= 0.3 * N) { PTMRUN = { ...k, n: c }; break; } }
   return PTMRUN;
@@ -763,7 +786,7 @@ function procInput() {
   const normSubsets = {};   // one precursor mask per rule set in use (current settings, the pinned version)
   for (const Pp of [st.proc, PROC.pin?.params].filter(Boolean)) { stampNorm(Pp); const M = normMask(Pp.norm); if (M) normSubsets[Pp.norm.subset] = M; }
   let h = 2166136261; for (const ch of KEY + PROC.sig + Object.keys(normSubsets).sort().join()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;   // same data and design = same id, so a reload reuses the engine's cache
-  return { Q: Qv, n: N, m: k, groups, prot: Int32Array.from(PR.p), nProt: P.length, rt: rtMedian(), normSubsets, contam: Uint8Array.from(PR.p, pi => CONTAM.has(pi) ? 1 : 0), version: ++PROC.version, cols, id: `${h.toString(36)}-${N}x${k}` };
+  return { Q: Qv, n: N, m: k, groups, prot: Int32Array.from(PR.p), nProt: P.length, rt: rtMedian(), normSubsets, contam: Uint8Array.from(PR.p, pi => CONTAM.has(pi) ? 1 : 0), test: PHOS ? Uint8Array.from(P, q => q.phos ? 1 : 0) : null, version: ++PROC.version, cols, id: `${h.toString(36)}-${N}x${k}` };
 }
 function newWorker(onmsg) {
   try { const w = new Worker(URL.createObjectURL(new Blob([$("#qn-worker").textContent], { type: "text/javascript" }))); w.onmessage = onmsg; return w; }

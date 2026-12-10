@@ -20,8 +20,8 @@
 #   POST /api/pathway  {settings, prot, comps} -> starts the Pathway run (engine/pathway.R: STRING, GSEA, topGO, GO slim) as a background
 #                      job; GET /api/pathway -> {running, progress, error, made}; GET /api/pathway?result=1 -> the result JSON. The
 #                      result is written to <file>.pathway.json and into the file (block qn-pathway), so it opens without the engine
-#   POST /api/phospho  {id, params, settings, pk, peps, comps} -> the Phospho run (engine/phospho.R: phosphopeptides from the applied
-#                      chain, their stats, sites, UniProt windows, Kinase Library, logos, motif-x) as a background job; GET as Pathway.
+#   POST /api/phospho  {settings, peps, comps} -> the Phospho run (engine/phospho.R: sites of the tested phosphopeptides, UniProt
+#                      windows, Kinase Library, logos, motif-x) as a background job; GET as Pathway.
 #                      Result in <file>.phospho.json and in the file (block qn-phospho)
 #   POST /api/design   {design, cols, contam} -> the analyst's groups, names, labels (Organize) and contaminant list, written at once
 #                      into setup.json, the sample sheet (.xlsx) and the file itself (block qn-design), so a reload, another
@@ -135,19 +135,14 @@ pathway_check <- function() {   # called on every status request: a finished job
   log_line(sprintf("pathway done in %.0f s; saved into %s", as.numeric(Sys.time() - PW$started, units = "secs"), basename(html_path)))
 }
 
-# Phospho: the same pattern (one job, progress file, result beside the file and inside it). The phosphopeptide values come from the
-# applied chain here (cached stages, so instant), the rest runs in the job.
+# Phospho: the same pattern (one job, progress file, result beside the file and inside it). The page sends the tested phosphopeptides
+# of each applied comparison (in phospho files the chain's rows are peptides).
 PH <- new.env(); PH$job <- NULL; PH$error <- NULL; PH$started <- NULL
 phospho_path <- function() sub("\\.html$", ".phospho.json", html_path)
 PHOSPHO_TAG <- '<script type="application/octet-stream" id="qn-phospho">'
 phospho_start <- function(q) {
-  r <- qv_run(STATE$input, q$params)
-  pk <- as.integer(unlist(q$pk)); if (length(pk) != length(r$keep)) stop("the phosphopeptide index does not match the data (reload the page)")
-  pk <- pk[r$keep]; sel <- pk >= 0
-  if (sum(sel) < 10) stop("fewer than 10 phospho precursors pass the filters")
-  job <- list(Li = r$Li[sel, , drop = FALSE], Lf = r$Lf[sel, , drop = FALSE], pk = pk[sel], peps = q$peps, groups = STATE$input$groups,
-              stats = q$params$stats, rollup = q$params$rollup, dpc = r$dpc, comps = q$comps, settings = q$settings,
-              root = normalizePath(file.path(here, "..", "..", "..")), here = here)
+  if (!length(q$peps$id)) stop("no tested phosphopeptides (apply a comparison in Compare)")
+  job <- list(peps = q$peps, comps = q$comps, settings = q$settings, root = normalizePath(file.path(here, "..", "..", "..")), here = here)
   prog <- tempfile("qv_phospho_", fileext = ".txt"); writeLines("Starting", prog)
   saveRDS(job, paste0(prog, ".input.rds"))   # the job's input, to rerun by hand
   PH$prog <- prog; PH$error <- NULL; PH$started <- Sys.time()
@@ -157,9 +152,9 @@ phospho_start <- function(q) {
     res <- qv_phospho(q, cache, say)
     txt <- as.character(jsonlite::toJSON(res, auto_unbox = TRUE, digits = NA, na = "null", null = "null"))
     tmp <- paste0(out, ".part"); writeLines(txt, tmp, useBytes = TRUE); file.rename(tmp, out); say("Done"); TRUE
-  }, args = list(src = file.path(here, c("chain.R", "phospho.R")), q = job, cache = tools::R_user_dir("quantview", "cache"), out = phospho_path(), prog = prog),
+  }, args = list(src = file.path(here, "phospho.R"), q = job, cache = tools::R_user_dir("quantview", "cache"), out = phospho_path(), prog = prog),
   supervise = TRUE, stdout = paste0(prog, ".out"), stderr = paste0(prog, ".err"))
-  sum(sel)
+  length(q$peps$id)
 }
 phospho_check <- function() {
   j <- PH$job; if (is.null(j) || j$is_alive()) return(invisible())
@@ -246,11 +241,9 @@ handle <- function(req) {
       if (isTRUE(q$cancel)) { if (!is.null(PH$job)) { PH$job$kill(); PH$job <- NULL; PH$error <- "stopped by the analyst"; log_line("phospho stopped") }
         return(jresp(200L, list(ok = TRUE))) }
       if (!is.null(PH$job) && PH$job$is_alive()) return(jresp(409L, list(error = "a Phospho run is already going")))
-      if (is.null(STATE$input) || !identical(q$id, STATE$input$id)) return(jresp(409L, list(error = "input not loaded")))
-      q$params <- fromJSON(toJSON(q$params, auto_unbox = TRUE, null = "null", digits = NA), simplifyVector = FALSE)   # the chain's settings as /api/run reads them
       n <- tryCatch(phospho_start(q), error = function(e) e)
       if (inherits(n, "error")) return(jresp(500L, list(error = conditionMessage(n))))
-      log_line(sprintf("phospho started: %d comparisons, %d phospho precursors", length(q$comps), n))
+      log_line(sprintf("phospho started: %d comparisons, %d tested phosphopeptides", length(q$comps), n))
       return(jresp(200L, list(ok = TRUE)))
     }
     phospho_check()

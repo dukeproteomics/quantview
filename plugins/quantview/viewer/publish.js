@@ -4,8 +4,19 @@
    Spliced into viewer.js by build.py at the PUBLISH marker; shares its state and helpers. ---------- */
 const PUB_TABS = [["data", "Final data"], ["pep", "Peptide data"], ["methods", "Methods"], ["settings", "Settings"], ["export", "Export"]];
 
+/* phospho files: Publish reports only the phosphopeptides (DPDP: "test and report only the PTM peptides"); the same result with the
+   other peptide rows taken out (cached per result) */
+function repRows(r) {
+  if (!PHOS || !r?.prot) return r; if (r._rep) return r._rep;
+  const rows = Array.from(r.prot.rows), ii = []; rows.forEach((pi, i) => { if (P[pi].phos) ii.push(i); });
+  const mm = INPUT.m, sub = (a, w = 1) => { if (!a) return a; const o = new a.constructor(ii.length * w); ii.forEach((i, k) => { for (let j = 0; j < w; j++) o[k * w + j] = a[i * w + j]; }); return o; };
+  const sc = c => c && { ...c, fc: sub(c.fc), p: sub(c.p), padj: sub(c.padj), mf: sub(c.mf), keepMF: sub(c.keepMF), call: sub(c.call), cvN: sub(c.cvN), cvD: sub(c.cvD) };
+  return (r._rep = { ...r, prot: { ...r.prot, rows: sub(r.prot.rows), M: sub(r.prot.M, mm), np: sub(r.prot.np), se: r.prot.se ? sub(r.prot.se, mm) : null },
+    meas: sub(r.meas, mm), stats: sc(r.stats), comps: (r.comps || []).map(sc) });
+}
+const ROWW = () => PHOS ? "phosphopeptides" : "protein groups";
 function renderPublish() {
-  const v = $("#view-publish"), r = PROC.res;
+  const v = $("#view-publish"), r = repRows(PROC.res);
   if (!PUB_TABS.some(t => t[0] === st.pubTab)) st.pubTab = "data";
   const warn = anyPending() ? `<div class="yellowbox small" style="margin:6px 10px">Some Process or Compare settings are changed but not applied: everything here shows the <b>applied</b> settings and their results. <button class="btn primary" data-act="p-apply">Apply changes</button></div>` : "";
   v.innerHTML = `<div class="pane grow"><div class="tabs">${PUB_TABS.map(([k, l]) => `<div class="tab ${k === st.pubTab ? "active" : ""}" data-ptab="${k}">${l}</div>`).join("")}</div>
@@ -47,7 +58,10 @@ const pubComps = r => (st.proc.stats.comps || []).map((cp, k) => ({ cp, k, c: r.
 function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip}
   const rows = r.prot.rows, M = r.prot.M, mm = INPUT.m, cols = INPUT.cols, lin = st.pubScale === "int", out = [];
   const txt = (id, h, f) => out.push({ id, h, num: false, get: i => f(P[rows[i]]) || "" });
-  txt("acc", "Accession", q => q.acc); txt("gene", "Gene", q => q.gene); txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
+  txt("acc", "Accession", q => q.acc); txt("gene", "Gene", q => PHOS ? q.gname : q.gene);
+  if (PHOS) { txt("site", "Sites", q => q.site); txt("mod", "Modified sequence", q => q.mod);
+    out.push({ id: "loc", h: "Localization", num: true, get: i => P[rows[i]].loc, fmt: v => v !== v ? "" : fmt(v, 2), tip: "the lowest over the peptide's sites of the highest localization probability over runs and precursors (DPDP: localized, Local2 = Y, at 0.75 or more)" }); }
+  txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
   { const all = cols.map((_, a) => a);
     out.push({ id: "det", h: "Detected_Imputed", num: false, get: i => detStr(r, i, all), tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed or modelled (DPDP's Detected_Imputed)" }); }
@@ -88,7 +102,7 @@ function pubData(box, r) {
       return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.html ? c.html(v) : c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
   const big = isBig(box);
   box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;${big ? "flex:1;min-width:0" : ""}">
-    <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} protein groups<span class="help" data-tip="The processed protein values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the protein view; ★ stars a protein. The Export tab writes this table (and more) to Excel.">?</span>${big ? "" : popBtn("pub:data")}</h4>
+    <div class="card" style="flex:1;min-width:0"><h4>Final data: ${r.prot.rows.length.toLocaleString()} ${ROWW()}<span class="help" data-tip="The processed protein values of the applied chain (${esc(NORMS[st.proc.norm.method])}, ${esc(IMPS[st.proc.impute.method].split(";")[0])}, ${esc(ROLLS[st.proc.rollup.method])}) and the statistics of every comparison. Click a header to sort, a row for the protein view; ★ stars a protein. The Export tab writes this table (and more) to Excel.">?</span>${big ? "" : popBtn("pub:data")}</h4>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:4px 10px">
         <input id="pubq" placeholder="Search accession, gene, description, organism" value="${esc(st.pubQ || "")}" style="width:300px">
         <select id="pubf">${fl.map(([k, l]) => `<option value="${k}" ${k === f ? "selected" : ""}>${l}</option>`).join("")}</select>
@@ -184,7 +198,7 @@ function methodsText(r) {
   const p = st.proc, f = p.filter, cols = INPUT.cols, grs = INPUT.groups.map(g => ({ g, n: cols.filter(j => sGroup(j).name === g.name).length })).filter(x => x.n);
   const on = FILTERS.filter(x => x.on(f)), out = [], pl = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? "" : "s"}`;
   const strip = s => String(s).replace(/<[^>]+>/g, "");
-  out.push(`Data. ${D.meta.format} ${D.meta.level}-level report (${D.meta.report}) with ${pl(N, "precursor")} of ${pl(P.length, "protein group")}, ${cols.length} samples in ${grs.length} groups (${grs.map(x => `${x.g.name} ${x.n}`).join(", ")}). A precursor was counted as measured in a sample when its q-value was at most ${st.qthr}.`);
+  out.push(`Data. ${D.meta.format} ${D.meta.level}-level report (${D.meta.report}) with ${pl(N, "precursor")} of ${PHOS ? `${pl(PROTS.length, "protein group")} (${pl(P.filter(q => q.phos).length, "phosphopeptide")}, from Spectronaut's PTM localization)` : pl(P.length, "protein group")}, ${cols.length} samples in ${grs.length} groups (${grs.map(x => `${x.g.name} ${x.n}`).join(", ")}). A precursor was counted as measured in a sample when its q-value was at most ${st.qthr}.`);
   out.push(on.length ? `Filtering. ${on.map(x => strip(x.sum(f, r))).map(s => s[0].toUpperCase() + s.slice(1)).join("; ")}. ${pl(r.keep.length, "precursor")} of ${N.toLocaleString()} were kept.`
                      : `Filtering. No precursor filters were applied (${pl(r.keep.length, "precursor")} used).`);
   out.push(`Normalization. Precursor intensities (log2) were normalized by ${NORM_TXT[p.norm.method] || NORMS[p.norm.method]}${p.norm.method === "none" ? "" : `; the factors were computed from ${strip(normSummary(p.norm))}`}.`);
@@ -197,6 +211,7 @@ function methodsText(r) {
   out.push(`Protein quantities. ${ro.method === "limpa" ? "Protein quantities and their standard errors were estimated from the precursors with DPC-Quant (limpa)."
     : ro.method === "sum" ? "Protein intensities are the sum of their precursors' intensities." : ro.method === "topn" ? `Protein intensities are the mean of their ${ro.topn} most intense precursors.`
     : ro.method === "maxlfq" ? "Protein intensities were estimated with the MaxLFQ algorithm." : ro.method === "medpolish" ? "Protein intensities were estimated by median polish of their precursors." : `Protein intensities: ${ROLLS[ro.method]}.`} ${pl(r.prot.rows.length, "protein group")} were quantified.`);
+  if (PHOS) out.push(`Phosphopeptides. The analysis was at the peptide level: precursors were rolled up (as above, "protein" meaning peptide) to peptides, defined by protein group and modified sequence, and only phosphopeptides were tested and reported (adjusted p over the phosphopeptides only). A phosphopeptide was localized when each of its sites had a localization probability of at least 0.75 (the highest over runs and precursors).`);
   const s = p.stats, comps = pubComps(r);
   const test = s.test === "dpcde" ? "limma moderated t-tests with precision weights from the DPC-Quant standard errors (limpa dpcDE)" : s.test === "moderated" ? "limma moderated t-tests" : "Welch's t-tests";
   if (comps.length) out.push(`Statistics. Groups were compared with ${test}; p-values were adjusted for multiple testing with the Benjamini-Hochberg method. A protein was tested when it was measured in at least ${Math.round(100 * s.mf)}% of the samples on at least one side (missing factor ${s.mf}), and called changed at a fold change of at least ${s.fc} and ${s.adj ? "a BH-adjusted" : "a"} p-value of at most ${s.p}. ` +
@@ -266,7 +281,9 @@ function exportSheets(r, want) {
   const lin = st.expScale !== "log2", rows = Array.from(r.prot.rows), M = r.prot.M, mm = INPUT.m, cols = INPUT.cols, sheets = [];
   const S_ = (h, v) => ({ h, t: "s", v }), Nm = (h, v, t = "f") => ({ h, t, v: Array.from(v, x => x === x && x != null ? x : null) });
   const val = x => x === x ? (lin ? 2 ** x : x) : NaN, it = lin ? "i" : "f", unit = lin ? "" : " (log2)";
-  const pinfo = idx0 => { const idx = Array.from(idx0); return [S_("Accession", idx.map(pi => P[pi].g)), S_("Genes", idx.map(pi => P[pi].gene)), S_("Description", idx.map(pi => P[pi].desc)), S_("Organism", idx.map(pi => P[pi].org))]; };
+  const pinfo = idx0 => { const idx = Array.from(idx0); return [S_("Accession", idx.map(pi => P[pi].g)), S_("Genes", idx.map(pi => PHOS ? P[pi].gname : P[pi].gene)),
+    ...(PHOS ? [S_("Sites", idx.map(pi => P[pi].site)), S_("Modified sequence", idx.map(pi => P[pi].mod || P[pi].seq)), Nm("Localization", idx.map(pi => P[pi].loc))] : []),
+    S_("Description", idx.map(pi => P[pi].desc)), S_("Organism", idx.map(pi => P[pi].org))]; };
   sheets.push({ name: "Sample Info", cols: [S_("Label", cols.map(j => sLabel(j))), S_("Group", cols.map(j => sGroup(j).name)), S_("Run", cols.map(j => S[j].run || "")), S_("ID", cols.map(j => S[j].id || "")), Nm("Normalization factor", cols.map((j, a) => r.off?.[a] != null ? 2 ** -r.off[a] : NaN))] });
   const raw = (i, j) => { const x = Q[i * m + j]; return x === x && x > 0 ? x : NaN; };
   if (want.prec) { const ii = Array.from({ length: N }, (_, i) => i);
@@ -326,7 +343,7 @@ function pubExport(box, r) {
     <label style="display:block;margin:3px 0"><input type="checkbox" checked disabled> Sample info (labels, groups, report columns, normalization factors)</label>
     ${ck("prec", `Raw precursor data (${N.toLocaleString()} rows, the report's values)`, "large: about 1 s per 10,000 rows to write")}
     ${ck("pep", "Raw peptide data (sum of the raw precursors)")}
-    ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} protein groups, group CVs)`)}
+    ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} ${ROWW()}, group CVs)`)}
     ${ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
     ${PWR ? ck("pw", `Pathway (${esc(PWR.made)}, STRING ${esc(PWR.string?.version)}): About, and per comparison the Up / Down terms, GSEA, GO topGO, GO slim and the network proteins (as DPDP's Pathway_STRING workbook)`) : `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Pathway: not run yet (Pathway view)</label>`}
