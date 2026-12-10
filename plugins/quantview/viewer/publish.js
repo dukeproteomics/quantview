@@ -195,8 +195,12 @@ function exportSheets(r, want) {
   if (want.pep) { const key = new Map(), list = [];
     for (let i = 0; i < N; i++) { const kk = PR.p[i] + ":" + PR.s[i]; let e = key.get(kk); if (!e) { e = { p: PR.p[i], s: PR.s[i], v: new Float64Array(cols.length).fill(NaN), n: 0 }; key.set(kk, e); list.push(e); }
       e.n++; cols.forEach((j, a) => { const x = raw(i, j); if (x === x) e.v[a] = (e.v[a] === e.v[a] ? e.v[a] : 0) + x; }); }
+    // Detected_Imputed per peptide: its measured precursors per sample after the filters (as the protein column); filtered out = all "-"
+    const pd = new Map(); for (let t = 0; t < r.keep.length; t++) { const ki = r.keep[t], kk = PR.p[ki] + ":" + PR.s[ki]; let c = pd.get(kk);
+      if (!c) pd.set(kk, c = new Int32Array(mm)); for (let a = 0; a < mm; a++) { const x = r.Lf[t * mm + a]; if (x === x) c[a]++; } }
+    const pdet = list.map(e => { const c = pd.get(e.p + ":" + e.s); return cols.map((_, a) => c && c[a] ? String(c[a]) : "-").join("."); });
     sheets.push({ name: "Raw Peptide Data", cols: [...pinfo(list.map(e => e.p)), S_("Sequence", list.map(e => PR.seqs[e.s])), S_("Position", list.map(e => PR.pos?.[e.s] ? String(PR.pos[e.s]) : "")),
-      Nm("Precursors", list.map(e => e.n), "i"), ...cols.map((j, a) => Nm(sLabel(j), list.map(e => e.v[a]), "i"))] }); }
+      Nm("Precursors", list.map(e => e.n), "i"), S_("Detected_Imputed", pdet), ...cols.map((j, a) => Nm(sLabel(j), list.map(e => e.v[a]), "i"))] }); }
   const gcv = g => { const as = cols.map((j, a) => sGroup(j).name === g ? a : -1).filter(a => a >= 0);
     return rows.map((_, i) => { const x = as.map(a => M[i * mm + a]).filter(v => v === v).map(v => 2 ** v); if (x.length < 2) return NaN;
       const mu = x.reduce((s, v) => s + v, 0) / x.length; return 100 * Math.sqrt(x.reduce((s, v) => s + (v - mu) ** 2, 0) / (x.length - 1)) / mu; }); };
