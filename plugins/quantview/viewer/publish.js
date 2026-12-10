@@ -316,7 +316,7 @@ function pubExport(box, r) {
     ${ck("prec", `Raw precursor data (${N.toLocaleString()} rows, the report's values)`, "large: about 1 s per 10,000 rows to write")}
     ${ck("pep", "Raw peptide data (sum of the raw precursors)")}
     ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} protein groups, group CVs)`)}
-    ${ck("ppep", "Normalized peptide data (the processed precursors summed per peptide, with Detected_Imputed; as DPDP's peptide table)")}
+    ${ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
     ${ck("params", "Parameters and methods text")}
     <p>Protein values as <select id="expsc"><option value="int">intensity (as DPDP)</option><option value="log2" ${st.expScale === "log2" ? "selected" : ""}>log2</option></select></p>
