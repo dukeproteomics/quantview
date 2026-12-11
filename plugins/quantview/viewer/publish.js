@@ -69,7 +69,7 @@ function pubCols(r) {   // the table's columns: {id, h, num, get(i), fmt(v), tip
   txt("desc", "Description", q => q.desc); txt("org", "Organism", q => q.org);
   out.push({ id: "np", h: "Precursors", num: true, get: i => r.prot.np[i], fmt: v => v, tip: "precursors used for this protein after the filters" });
   { const all = cols.map((_, a) => a);
-    out.push({ id: "det", h: "Detected_Imputed", num: false, get: i => detStr(r, i, all), tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed or modelled (DPDP's Detected_Imputed)" }); }
+    out.push({ id: "det", h: "Detected_Imputed", num: false, get: i => detStr(r, i, all), tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed or modelled" }); }
   { const sb = pwSlimBy(), o = st.pubGO || "BP";   // Scaffold's GO annotation columns, from the Pathway run (GO slim)
     if (sb) out.push({ id: "go", h: `GO slim (${o})`, num: false, get: i => (sb[o].get(rows[i]) || []).join("; "), tip: "the protein's GO slim categories (GO Consortium generic slim, from the Pathway run); choose the ontology and filter by a category above the table" }); }
   if (st.pubSamples !== false) cols.forEach((j, a) => out.push({ id: "s" + a, h: sLabel(j), num: true, color: sColor(j), get: i => { const x = M[i * mm + a]; return x === x ? (lin ? 2 ** x : x) : NaN; },
@@ -145,7 +145,7 @@ function pubPep(box, r) {
   const C2 = [{ id: "acc", h: "Accession", get: e => P[e.p].acc }, { id: "gene", h: "Gene", get: e => P[e.p].gene || "" }, { id: "seq", h: "Sequence", get: e => PR.seqs[e.s] },
     { id: "pos", h: "Position", num: true, get: e => PR.pos?.[e.s] || NaN, fmt: v => v !== v ? "" : v, tip: "start of the peptide in the protein (PEP.PeptidePosition)" },
     { id: "np", h: "Precursors", num: true, get: e => e.n, fmt: v => v, tip: "precursors of this peptide after the filters" },
-    { id: "det", h: "Detected_Imputed", get: e => e.det, tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed, modelled or empty (DPDP's Detected_Imputed)" },
+    { id: "det", h: "Detected_Imputed", get: e => e.det, tip: "measured precursors per sample, in sample order; - = none measured, so that value is imputed, modelled or empty" },
     { id: "desc", h: "Description", get: e => P[e.p].desc || "" }];
   if (st.pubSamples !== false) cols.forEach((j, a) => C2.push({ id: "s" + a, h: sLabel(j), num: true, color: sColor(j), get: e => pv(e, a), meas: a,
     fmt: v => v !== v ? "" : lin ? Math.round(v).toLocaleString() : fmt(v, 2), tip: `${esc(sGroup(j).name)}; ${lin ? "intensity" : "log2"}, sum of the processed precursors; grey = no measured precursor` }));
@@ -172,7 +172,7 @@ function pubPep(box, r) {
       return `<td class="num" ${grey ? `style="color:#aaa"` : ""}>${c.fmt(v)}</td>`; }).join("")}</tr>`; }).join("");
   const big = isBig(box), np = new Set(list.map(e => e.p)).size;
   box.innerHTML = `<div style="display:flex;gap:10px;align-items:flex-start;${big ? "flex:1;min-width:0" : ""}">
-    <div class="card" style="flex:1;min-width:0"><h4>Peptide data: ${list.length.toLocaleString()} peptides of ${np.toLocaleString()} protein groups<span class="help" data-tip="The processed peptides of the applied chain, as DPDP's peptide table: each peptide's filtered, normalized (${esc(NORMS[st.proc.norm.method])}), imputed precursors summed per sample. With limpa or no imputation a sample with no measured precursor stays empty. Click a header to sort, a row for its protein's view. The Export tab writes this table as Normalized Peptide Data.">?</span>${big ? "" : popBtn("pub:pep")}</h4>
+    <div class="card" style="flex:1;min-width:0"><h4>Peptide data: ${list.length.toLocaleString()} peptides of ${np.toLocaleString()} protein groups<span class="help" data-tip="The processed peptides of the applied chain: each peptide's filtered, normalized (${esc(NORMS[st.proc.norm.method])}), imputed precursors summed per sample. With limpa or no imputation a sample with no measured precursor stays empty. Click a header to sort, a row for its protein's view. The Export tab writes this table as Normalized Peptide Data.">?</span>${big ? "" : popBtn("pub:pep")}</h4>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:4px 10px">
         <input id="ppq" placeholder="Search sequence, accession, gene, description" value="${esc(st.ppQ || "")}" style="width:300px">
         <select id="ppf">${fl.map(([k, l]) => `<option value="${k}" ${k === f ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
@@ -347,17 +347,17 @@ function pubExport(box, r) {
   const ck = (k, l, tip) => `<label style="display:block;margin:3px 0" ${tip ? `data-tip="${esc(tip)}"` : ""}><input type="checkbox" data-ew="${k}" ${W[k] ? "checked" : ""}> ${l}</label>`;
   box.innerHTML = `<div class="card" style="max-width:820px"><h4>Export</h4><div style="padding:8px 14px">
     ${notAcc.length ? `<div class="yellowbox small">Not accepted yet: ${notAcc.map(k => STEPS[k]).join(", ")}. You can export anyway; the Parameters sheet records it.</div>` : `<div class="small" style="color:#2e7d32">✔ Every step is accepted.</div>`}
-    <p><b>Tables</b> (as the DPDP app's Final stats workbook)</p>
+    <p><b>Tables</b></p>
     <label style="display:block;margin:3px 0"><input type="checkbox" checked disabled> Sample info (labels, groups, report columns, normalization factors)</label>
     ${ck("prec", `Raw precursor data (${N.toLocaleString()} rows, the report's values)`, "large: about 1 s per 10,000 rows to write")}
     ${ck("pep", PHOS ? "Raw peptide data by stripped sequence (sum of the raw precursors, phospho and not)" : "Raw peptide data (sum of the raw precursors)")}
     ${ck("final", `Normalized data (${r.prot.rows.length.toLocaleString()} ${ROWW()}, group CVs)`)}
-    ${PHOS ? "" : ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed, as DPDP's peptide table)`)}
+    ${PHOS ? "" : ck("ppep", `Peptide data: the Peptide data table (${pepTable(r).length.toLocaleString()} peptides, sheet "Normalized Peptide Data"; processed precursors summed per peptide, with Detected_Imputed)`)}
     ${ck("comps", `One sheet per comparison (${comps.length ? comps.map(x => esc(compName(x.cp))).join(", ") : "none applied"}): its samples, FC, p, BH p, MF, CVs, Up / Down`)}
-    ${PWR ? ck("pw", `Pathway (${esc(PWR.made)}, STRING ${esc(PWR.string?.version)}): About, and per comparison the Up / Down terms, GSEA, GO topGO, GO slim and the network proteins (as DPDP's Pathway_STRING workbook)`) : `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Pathway: not run yet (Pathway view)</label>`}
-    ${PHR ? ck("ph", `Phospho (${esc(PHR.made)}, kinase-library ${esc(PHR.kinase_library?.version)}): About, and per comparison the Up / Down kinase tables (Ser/Thr, Tyr), motifs, sites and phosphopeptides (as DPDP's Phospho_motifs workbook)`) : PR.site ? `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Phospho: not run yet (Phospho view)</label>` : ""}
+    ${PWR ? ck("pw", `Pathway (${esc(PWR.made)}, STRING ${esc(PWR.string?.version)}): About, and per comparison the Up / Down terms, GSEA, GO topGO, GO slim and the network proteins`) : `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Pathway: not run yet (Pathway view)</label>`}
+    ${PHR ? ck("ph", `Phospho (${esc(PHR.made)}, kinase-library ${esc(PHR.kinase_library?.version)}): About, and per comparison the Up / Down kinase tables (Ser/Thr, Tyr), motifs, sites and phosphopeptides`) : PR.site ? `<label style="display:block;margin:3px 0" class="ev"><input type="checkbox" disabled> Phospho: not run yet (Phospho view)</label>` : ""}
     ${ck("params", "Parameters and methods text")}
-    <p>Protein values as <select id="expsc"><option value="int">intensity (as DPDP)</option><option value="log2" ${st.expScale === "log2" ? "selected" : ""}>log2</option></select></p>
+    <p>Protein values as <select id="expsc"><option value="int">intensity</option><option value="log2" ${st.expScale === "log2" ? "selected" : ""}>log2</option></select></p>
     <p>${ENGINE ? `<button class="btn primary" id="expx">Write the Excel file</button> <span class="ev">next to the .html, and downloaded here</span>`
                 : `<span class="ev">Excel needs the R engine (python3 -m quantview serve). Offline: one tab-separated file per table.</span> <button class="btn primary" id="expt">Download the tables (.tsv)</button>`}</p>
     <div id="expmsg" class="small"></div>

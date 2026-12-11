@@ -93,7 +93,7 @@ function renderPathway() {
         `<div class="fgrid"><label>FDR ≤</label><span>${nm("fdr", "any")}</span><label>Minimum hits in a term</label><span>${nm("minGenes", 1)}</span></div>`)}
       ${sec("Ranked analysis (GSEA)", "Every tested protein ranked by sign(FC) × −log10 p: no cutoff; finds pathways where many proteins shift a little (fgsea). KEGG is not in STRING's downloads.",
         ck("gsea", "Run GSEA") + (s.gsea ? `<div class="fgrid"><label>Gene set size</label><span>${nm("gseaMin", 1, 55)} to ${nm("gseaMax", 10, 60)}</span></div>` : ""))}
-      ${sec("GO with the hierarchy (topGO)", "weight01 (the method of the DPDP app's ViSEAGO): a parent term whose signal comes from a child is discounted; similar terms are grouped (GOSemSim, Wang).",
+      ${sec("GO with the hierarchy (topGO)", "weight01 (as in ViSEAGO): a parent term whose signal comes from a child is discounted; similar terms are grouped (GOSemSim, Wang).",
         ck("topgo", "Run topGO (needs GO above)") + (s.topgo ? `<div class="fgrid"><label>weight01 p ≤</label><span>${nm("topgoP", "any")} <span class="ev">not FDR-corrected, as topGO's authors advise</span></span><label>Group terms more similar than</label><span>${nm("topgoSim", 0.05)}</span></div>` : "") +
         ck("goslim", "GO slim profile", "Broad GO categories (GO Consortium's generic slim): the share of the Up, Down and tested proteins in each, Fisher's test; also the GO columns and filter of the Final data table (as Scaffold)."))}
       ${sec("Network (STRING)", "", `<div class="fgrid"><label>Confidence</label><span>${sl("score", [["150", "150 low"], ["400", "400 medium"], ["700", "700 high"], ["900", "900 highest"]])}</span>

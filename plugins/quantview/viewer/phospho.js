@@ -62,7 +62,7 @@ function renderPhospho() {
   const left = `<div class="pane" style="width:360px"><div class="pane-title">Phospho <span class="ev">kinases, logos, motifs; Up and Down separately</span></div>
     <div class="pane-body small">
       ${!has ? `<div class="yellowbox small">This file has no phospho sites (Spectronaut's EG.PTMProbabilities [Phospho (STY)] and EG.ProteinPTMLocations columns). Phospho runs need a phospho search report; rebuild the file if it was made before the Phospho view existed.</div>` : ""}
-      ${sec("Phosphopeptides", "This file has phospho localization, so the whole analysis is at the peptide level: the rows are peptides (protein group + modified sequence; Process rolls the precursors up to them) and Compare tests only the phosphopeptides (DPDP's Peptide output for PTM runs). This view uses Compare's calls.", `<div class="ev">${info}</div>`)}
+      ${sec("Phosphopeptides", "This file has phospho localization, so the whole analysis is at the peptide level: the rows are peptides (protein group + modified sequence; Process rolls the precursors up to them) and Compare tests only the phosphopeptides. This view uses Compare's calls.", `<div class="ev">${info}</div>`)}
       ${sec("Sites", "Every site of the tested phosphopeptides, one row per site; a site on several peptides takes the most significant one. Windows of 15 residues from UniProt (first accession of the group).",
         ck("localized", "Localized sites only", "Only the sites that reach the localization cutoff, each site on its own (highest EG.PTMProbabilities over the runs and precursors); a well-localized site of a partly localized peptide counts.") +
         `<div class="fgrid"><label>Localization ≥</label><span>${nm("locMin", 0.05)}</span><label>Which sites are hits</label><span>${sl("hits", [["calls", "the Compare calls"], ["custom", "custom cutoffs"]])}</span>
@@ -289,7 +289,7 @@ function phOver(box) {
   kl.forEach((k, i) => { const y = top + i * rh + rh / 2; g += `<text x="${lab - 8}" y="${y + 4}" text-anchor="end" style="font-size:11px">${esc(k)}</text><line x1="${lab}" x2="${lab + cols.length * cw}" y1="${y}" y2="${y}" stroke="#f0f0f0"/>`;
     cols.forEach((h, j) => { const x = cell.get(k + "|" + j); if (!x || x.ff <= 0) return;
       g += `<circle cx="${lab + j * cw + cw / 2}" cy="${y}" r="${3 + 8 * Math.min(1, x.v / mx)}" fill="${x.d === "up" ? "#d9534f" : "#5b8fd1"}" fill-opacity="${x.v >= -Math.log10(fdr) ? .9 : .25}" data-tip="<b>${esc(k)}</b><br>${esc(h)}: ${esc(x.tip)}"/>`; }); });
-  box.innerHTML = phCard("Overview across comparisons", `Top Ser/Thr kinases (adj p ≤ ${fdr}, positive frequency factor) and the first motif-x motifs of every comparison. The dot matrix: the top kinases side by side (size = −log10 adj p; faded = above the FDR cutoff). DPDP's summary for Step 12.`,
+  box.innerHTML = phCard("Overview across comparisons", `Top Ser/Thr kinases (adj p ≤ ${fdr}, positive frequency factor) and the first motif-x motifs of every comparison. The dot matrix: the top kinases side by side (size = −log10 adj p; faded = above the FDR cutoff).`,
     `<div style="padding:4px 10px">${sum}</div>${kl.length ? `<div style="overflow:auto;padding:4px 10px">${QC_.svg(W, H, g)}</div>` : `<div class="ev" style="padding:8px">No kinase passes the FDR cutoff.</div>`}`);
 }
 

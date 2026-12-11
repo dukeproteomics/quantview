@@ -63,7 +63,7 @@ const S = D.samples, m = S.length, N = D.prec.n, P = D.proteins, PR = D.prec;
 const ROW = PHOS ? { one: "phosphopeptide", many: "phosphopeptides", Many: "Phosphopeptides", rollTo: "peptides" } : { one: "protein", many: "proteins", Many: "Protein groups", rollTo: "proteins" };
 /* a row's name for tooltips and titles: phospho files show the phosphopeptide (gene + site, modified sequence, localization), not
    the protein accessions (user: "on the volcanos I care about the phospho peptides not protein accessions") */
-const locTip = () => `per site: the highest localization probability over runs and precursors (EG.PTMProbabilities); class Y = every site ≥ ${LOC_CUT}, P = some, N = none (the DPDP app's Local / Local2; set the cutoff in Load)`;
+const locTip = () => `per site: the highest localization probability over runs and precursors (EG.PTMProbabilities); class Y = every site ≥ ${LOC_CUT}, P = some, N = none (set the cutoff in Load)`;
 // class of each phosphopeptide at the cutoff: Y = every site at or above it, P = some, N = none
 function setLocCut(v) { LOC_CUT = v; for (const e of D.proteins) if (e.sites) e.cls = !e.sites.length ? "N" : e.sites.every(x => x.p >= v) ? "Y" : e.sites.some(x => x.p >= v) ? "P" : "N"; }
 const locHTML = q => q.sites ? `${q.sites.map(x => `<span style="color:${x.p >= LOC_CUT ? "#2e7d32" : "#c0392b"}">${esc(x.s)} ${x.p.toFixed(2)}</span>`).join("; ")} <b>${q.cls}</b>` : "";
@@ -385,7 +385,7 @@ function renderLoad() {
     every view recomputes at once. Filtering, normalization and imputation are chosen in <b>Process</b>, where each choice shows its effect on the final results.</div>
     <table class="approve"><tr><th>Setting</th><th>Recommended</th><th>Why</th></tr>
       <tr><td>Analysis level</td><td><select id="ap-level">${Object.entries(LEVELS).map(([k, l]) => `<option value="${k}" ${k === st.level ? "selected" : ""}>${l}</option>`).join("")}</select></td><td class="why">${PHOS ? `The report has phosphosite localization, so the analysis stays at the peptide level: each modified peptide is the sum of its precursors, and the questions are about phosphopeptides.` : `The report has precursors, so proteins (sum of their precursors) and peptides can both be built. Protein level answers "which proteins change".`}</td></tr>
-      ${PHOS ? `<tr><td>Site localization ≥</td><td><input id="ap-loc" type="number" min="0.5" max="1" step="0.05" value="${LOC_CUT}" style="width:70px"></td><td class="why">A phosphosite is localized when its localization probability (the highest over runs and precursors) reaches this; a phosphopeptide is Y when every site does, P when some do, N when none do. 0.75 is the usual cutoff (DPDP, MaxQuant class I). Used for the classes, filters and methods, and as the Phospho view's starting cutoff. Every phosphopeptide is still tested.</td></tr>` : ""}
+      ${PHOS ? `<tr><td>Site localization ≥</td><td><input id="ap-loc" type="number" min="0.5" max="1" step="0.05" value="${LOC_CUT}" style="width:70px"></td><td class="why">A phosphosite is localized when its localization probability (the highest over runs and precursors) reaches this; a phosphopeptide is Y when every site does, P when some do, N when none do. 0.75 is the usual cutoff (MaxQuant class I). Used for the classes, filters and methods, and as the Phospho view's starting cutoff. Every phosphopeptide is still tested.</td></tr>` : ""}
       <tr><td>Precursor q-value</td><td><select id="ap-q">${[0.001, 0.005, 0.01, 0.05].map(q => `<option ${q === st.qthr ? "selected" : ""}>${q}</option>`).join("")}</select></td><td class="why">1% is the report's own cutoff; values Spectronaut filtered are already missing.</td></tr>
       <tr><td>SPQC samples</td><td>QC reference only</td><td class="why">${spqc} pooled QC injections: used to judge precision (CV) and for filters; never in a comparison.</td></tr>
       <tr><td>Contaminants</td><td>Flag, keep</td><td class="why">${CONTAM.size} protein groups on the contaminant list (<a href="#" data-act="contam-list">see / edit</a>). They stay in the data, flagged; Process → Filter can remove them, View → Hide Contaminants hides them.</td></tr>
@@ -756,7 +756,7 @@ const NORMS = { sltmm: "SL + TMM", sl: "SL (total intensity)", tmm: "TMM", media
   rt: "Retention time", rt_loess: "RT + loess", rlr: "Robust linear regression", quantile: "Quantile", vsn: "VSN (variance stabilizing)", none: "None" };
 const IMPS = { limpa: "limpa: no imputation; missing values handled by the detection model (DPC-Quant)", perseus: "Perseus (down-shifted normal)", duke: "Duke + bottom-X", bottomx: "Bottom-X only", minprob: "MinProb", qrilc: "QRILC", none: "None: leave missing values empty" };
 const ROLLS = { limpa: "DPC-Quant (limpa)", sum: "Sum of precursors", maxlfq: "MaxLFQ", topn: "Top-N mean", medpolish: "Median polish" };
-const TESTS = { dpcde: "dpcDE: limma + precision weights (limpa)", moderated: "Moderated t (limma)", welch: "Welch t-test (DPDP)" };
+const TESTS = { dpcde: "dpcDE: limma + precision weights (limpa)", moderated: "Moderated t (limma)", welch: "Welch t-test" };
 // phosphopeptide analysis (user, 2026-12-10): no protein rollup; precursors are summed to peptides, so no limpa chain (DPC-Quant is a protein model)
 const IMP_OPTS = PHOS ? Object.fromEntries(Object.entries(IMPS).filter(([k]) => k !== "limpa")) : IMPS;
 const ROLL_OPTS = PHOS ? { sum: ROLLS.sum } : ROLLS;
@@ -930,7 +930,7 @@ const METRICS = [
   ["cv", "Median CV per group", null, -1, "Median " + ROW.one + " CV (linear intensities) within each group: lower is more precise. SPQC = technical precision"],
   ["missing", "Values still missing", x => fmt(x, 1) + "%", 0, "Precursor values left empty after imputation"],
   ["imputed", "Values imputed", x => fmt(x, 1) + "%", 0, "Precursor values filled in by imputation"],
-  ["updown", "Up / Down (raw p)", null, 0, ROW.Many + " called Up or Down with the current p and fold-change cutoffs, on raw p-values, after the missing-factor filter (the DPDP rule)"],
+  ["updown", "Up / Down (raw p)", null, 0, ROW.Many + " called Up or Down with the current p and fold-change cutoffs, on raw p-values, after the missing-factor filter"],
   ["sigBH", "Significant after BH", x => x.toLocaleString(), 1, ROW.Many + " with BH-adjusted p at or below the cutoff and the fold change cutoff"],
   ["sil", "Group separation", x => fmt(x, 2), 1, `Mean silhouette of the samples (${ROW.many} measured in all of them): 1 = groups far apart, 0 = mixed, below 0 = closer to another group`],
   ["spikeErr", "Casein ratio error", x => x === x ? fmt(x, 2) + " log2" : "–", -1, "Median |log2(measured / expected)| of the casein spike between its highest and lowest design level"],
@@ -964,7 +964,7 @@ const sel = (path, o, v) => `<select data-p="${path}">${Object.entries(o).map(([
   return `<option value="${k}" ${k == v ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}${off ? " (needs the R engine)" : ""}</option>`; }).join("")}</select>`;
 function recommend(step) {
   const p = pdraft(), r = anyPending() ? null : PROC.res, rec = { };   // judged on the settings shown (the draft); result numbers only once applied
-  if (step === "filter") return { text: `Filters start off: turn on the ones this dataset needs, then <b>Apply filters</b>. The DPDP pipeline uses measured in ≥ 2 samples, ≥ 50% of one group and the misaligned filter. In the triple-spike benchmark the misaligned filter was a small gain and the app's precursor-quality filter was harmful.`, ok: !filterPending() };
+  if (step === "filter") return { text: `Filters start off: turn on the ones this dataset needs, then <b>Apply filters</b>. A common set is measured in ≥ 2 samples, ≥ 50% of one group and the misaligned filter. In the triple-spike benchmark the misaligned filter was a small gain and the app's precursor-quality filter was harmful.`, ok: !filterPending() };
   if (step === "norm") {
     const b = PROC.benchRes.norm, spqc = INPUT?.groups.find(g => g.spqc)?.name;
     let best = null; if (b && spqc) { const ok = Object.entries(b).filter(([k, x]) => x.metrics && k !== "none"); ok.sort((x, y) => x[1].metrics.cv[spqc] - y[1].metrics.cv[spqc]); best = ok[0]; }
@@ -986,7 +986,7 @@ function recommend(step) {
   if (step === "impute" && PHOS) return { text: `Perseus (down-shift 1.8 SD, width 0.3 SD). ${bench} limpa is not offered here: its DPC-Quant rollup estimates proteins, and a phosphopeptide analysis stays at the peptide level.` + (r ? ` Here ${fmt(r.metrics.imputed, 1)}% of the values are imputed.` : ""), ok: p.impute.method === "perseus" };
   if (step === "rollup") return RE ? { text: `DPC-Quant (limpa) estimates every protein in every sample, with a standard error, from its measured precursors and the detection curve for the missing ones. Without limpa: sum of the precursors (on 11488 slightly lower CVs than MaxLFQ).`, ok: p.rollup.method === "limpa" }
     : { text: `Sum of the precursors. On 11488 it gave slightly lower CVs than MaxLFQ; MaxLFQ is the better choice when samples differ a lot in which precursors they measure.`, ok: p.rollup.method === "sum" };
-  const cut = `fold change ≥ 1.5, p ≤ 0.05 on raw p, missing factor ≥ 0.6 (the DPDP rule); the BH-adjusted count is shown alongside`;
+  const cut = `fold change ≥ 1.5, p ≤ 0.05 on raw p, missing factor ≥ 0.6; the BH-adjusted count is shown alongside`;
   if (step === "stats" && PHOS) return { text: `Moderated t (limma), ${cut}. Only phosphopeptides are tested, and the BH correction runs over them alone. The moderated t borrows variance across phosphopeptides, which helps with 3 replicates.`, ok: p.stats.test === "moderated" && p.stats.fc === 1.5 && p.stats.p === 0.05 };
   if (step === "stats") return RE && p.rollup.method === "limpa" ? { text: `dpcDE: limma's moderated t with precision weights from the DPC-Quant standard errors; ${cut}. In the triple-spike benchmark the weights carried most of limpa's benefit (false call rate 3.1 / 5.1% with dpcDE, 4.2 / 8.3% with plain limma on the same values).`, ok: p.stats.test === "dpcde" && p.stats.fc === 1.5 && p.stats.p === 0.05 }
     : { text: `Welch t-test, ${cut}. With 3 replicates the moderated t (limma) borrows variance across ${ROW.many} and is usually more powerful.`, ok: p.stats.test === "welch" && p.stats.fc === 1.5 && p.stats.p === 0.05 };
@@ -1038,7 +1038,7 @@ const FILTERS = [
     step: n => n.startsWith("Noise below"),
     help: `<p>Sets low values to <b>missing</b> (no rows are removed here). Near the detection limit, quantities are mostly noise; treating them as missing lets the
       later filters and the imputation handle them.</p><p><b>Dynamic</b>: the cutoff is the inflection point of the sorted intensity curve, where it bends into
-      the noise (the DPDP Noise step). <b>Fixed</b>: a cutoff you type, in the report's intensity units.</p>`,
+      the noise. <b>Fixed</b>: a cutoff you type, in the report's intensity units.</p>`,
     fields: [["Cutoff", "noiseMode", "sel", { dynamic: "Dynamic (inflection point)", fixed: "Fixed value" }], ["Fixed cutoff", "noiseValue", "num", 100, f => f.noiseMode === "fixed"]] },
   { key: "contam", name: "Contaminants", on: f => !!f.dropContam, set: (f, v) => { f.dropContam = v; }, sum: () => `remove the ${CONTAM.size} protein groups on the contaminant list`,
     step: n => n.startsWith("Contaminants"), list: true,
@@ -1071,7 +1071,7 @@ const FILTERS = [
     fields: [["Group", "cvGroup", "sel", () => Object.fromEntries((INPUT?.groups || []).map(g => [g.name, g.name]))], ["CV below (%)", "cvMax", "num", 5]] },
   { key: "quality", name: "Precursor quality", on: f => !!f.quality, set: (f, v) => { f.quality = v; }, sum: f => `remove if its share of its protein varies > ${f.qualSD}%`,
     step: n => n.startsWith("Precursor quality"),
-    help: `<p>The DPDP app's precursor-quality filter. For proteins with at least 3 precursors, values below the minimum are ignored and the precursors are
+    help: `<p>The precursor-quality filter. For proteins with at least 3 precursors, values below the minimum are ignored and the precursors are
       ranked by mean intensity. For each precursor above the intensity cutoff and measured in at least 3 samples, its <b>share</b> of the summed intensity of
       itself and the lower-ranked precursors is computed in each sample; if that share varies (CV) more than the limit, the precursor is removed: it does not
       move with the rest of its protein.</p><p>In the triple-spike benchmark this filter was <b>harmful</b> (it removed good precursors).</p>`,

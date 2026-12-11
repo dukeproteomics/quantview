@@ -257,7 +257,7 @@ function draw3() {
   const gs = groupsOf(sh.rows), nspqc = sh.rows.filter(r => r.Group === "SPQC").length;
   const fromTxt = sh.loadedFrom ? `your saved sample sheet <b>${esc(sh.loadedFrom)}</b>` : sh.group_from ? `the LIMS <b>${esc(sh.group_from)}</b> column (${esc(cands[sh.group_from]?.rule || "")})` : "nothing: the LIMS names and notes don't give groups";
   el.innerHTML = `<h2>Sample sheet for project ${esc(L.project)} <span class="badge">order ${esc(L.order_id)}</span></h2>
-    <p class="ev">Drafted from ${esc(L.file)} and the report's run names, with the same rules as the DPDP sample sheet step. The groups come from the
+    <p class="ev">Drafted from ${esc(L.file)} and the report's run names. The groups come from the
     sample owner's names in PAMLIMS: check them (and rename them) before you save. One row per run. Rows stay put while you assign groups; Sort rows
     then puts each group in one block (SPQC last), the order the QuantView file uses.</p>
     ${row(!!sh.group_from || null, "Groups from", fromTxt, gs.map(g => `<span class="badge" style="border-color:${gcol(g, sh.order)}">${esc(g)} ×${sh.rows.filter(r => r.Group === g).length}</span>`).join(" ") + (nspqc ? ` + <span class="badge">SPQC ×${nspqc}</span>` : ""))}
@@ -316,7 +316,7 @@ function drawChecks() {
   const sh = st.sheet, p = sh.problems, el = $("#s3checks"); if (!el) return;
   const folder = st.report.replace(/\/[^/]+$/, "");
   let h = p == null ? `<div class="busy">Checking...</div>` : p.length ? row(false, "Checks", `${p.length} problem${p.length > 1 ? "s" : ""} to fix before saving`, p.map(esc).join("<br>"))
-    : row(true, "Checks", "the sheet passes QuantView's (and DPDP Load's) checks", "every run has a group, no one-sample group, unique IDs and labels, every ID matches its run, groups together, SPQC last");
+    : row(true, "Checks", "the sheet passes QuantView's checks", "every run has a group, no one-sample group, unique IDs and labels, every ID matches its run, groups together, SPQC last");
   const fn = sh.saved ? esc(sh.saved.split("/").pop()) : "";
   if (sh.saved && sh.saving) h += `<div class="busy">Saving your changes into ${fn}...</div>`;
   else if (sh.saved && sh.dirty) h += row(false, "Not saved yet", `your last changes are not in ${fn} yet`, (p || []).length ? "fix the problems above; the sheet is saved as soon as it passes the checks" : (sh.saveError ? esc(sh.saveError) : "checking..."));
@@ -412,7 +412,7 @@ document.querySelectorAll("[data-act]").forEach(b => b.addEventListener("click",
     <dt>1. Search report</dt><dd>Choose the Spectronaut precursor report. QuantView checks its format and reads the project number from the run names.</dd>
     <dt>2. Sample list (PAMLIMS)</dt><dd>QuantView logs in to PAMLIMS with your saved login, finds the order of this project and shows its samples. Save puts the
     sample list (order_&lt;n&gt;_sample_details.xlsx) next to the report. The order number is not the project number.</dd>
-    <dt>3. Samples &amp; groups</dt><dd>A sample sheet drafted from the PAMLIMS names and the run names (DPDP Step 0 rules): one row per
+    <dt>3. Samples &amp; groups</dt><dd>A sample sheet drafted from the PAMLIMS names and the run names: one row per
     run, groups from the LIMS names, the SPQC injections last, replicates, labels and the casein spike levels. Rename groups, set a group for a range
     of LIMS #, change the group order; the checks run as you type. Save writes &lt;project&gt;_SampleList_&lt;date&gt;.xlsx next to the report.</dd><dt>4. Build &amp; open</dt><dd>Reads the report with the sheet's samples (in the sheet's row order) and writes one &lt;name&gt;.quantview.html
     (default: a QuantView folder next to the report). Open in QuantView then shows it here, with the R engine; File &gt; New Experiment comes back to this page.</dd></dl>`; $("#modal").classList.remove("hidden"); }
