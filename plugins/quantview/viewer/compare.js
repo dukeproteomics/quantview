@@ -82,7 +82,7 @@ function renderCompare() {
   v.innerHTML = `<div class="split-h grow">${left}
     <div class="pane grow"><div class="tabs">${CMP_TABS.map(([k, l]) => `<div class="tab ${k === st.cmpTab ? "active" : ""}" data-ctab="${k}">${l}</div>`).join("")}${csel}</div>
       <div class="tabbody"><div class="plots" id="cmpbody"></div></div></div></div>`;
-  if (PROC.readOnly) $$("[data-p], [data-cg], [data-cact], [data-act^='p-']", v).forEach(el => el.disabled = true);
+  if (PROC.readOnly) $$("[data-p]:not([data-p^='stats.']), [data-act^='p-']:not([data-act='p-apply']):not([data-act='p-discard'])", v).forEach(el => el.disabled = true);   // saved R processing: the comparisons and statistics stay live
   // settings and comparisons: drafts, nothing runs until Apply
   $$("[data-p]", v).forEach(el => el.onchange = () => { const [s, k] = el.dataset.p.split("."), val = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
     editProc(d => { d[s][k] = val; }); });

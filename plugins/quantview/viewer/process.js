@@ -465,7 +465,17 @@ const QP = (() => {
       fc[i] = ratio >= 1 ? ratio : -1 / ratio; cvN[i] = cv(b); cvD[i] = cv(a);
       const fr = cols => cols.reduce((s, j) => s + (meas[i * m + j] ? 1 : 0), 0) / cols.length; mf[i] = Math.max(fr(gN.cols), fr(gD.cols));
     }
-    const t = QT.tests(A, B, p.test === "moderated" ? "moderated" : "welch"), pv = t.map(x => x.p);
+    // dpcDE (limpa) on saved DPC-Quant results: values, standard errors, measured flags (= limpa's n.observations > 0); limpa.js is on the page only
+    const dpc = p.test === "dpcde" && prot.se && typeof LIMPA !== "undefined", test_ = dpc ? "dpcde" : p.test === "welch" ? "welch" : "moderated";
+    let pv;
+    if (dpc) {
+      const cols = [...gD.cols, ...gN.cols], g = cols.map((_, k) => k < gD.cols.length ? 0 : 1), E = [], SE = [], NO = [];
+      for (let i = 0; i < nr; i++) { E.push(cols.map(j => prot.M[i * m + j])); SE.push(cols.map(j => prot.se[i * m + j])); NO.push(cols.map(j => meas[i * m + j])); }
+      pv = Array.from(LIMPA.dpcDE(E, SE, NO, g).p);
+    } else if (test_ === "moderated" && typeof LIMPA !== "undefined") {   // limma lmFit + eBayes as R (limpa.js)
+      const g = [...gD.cols.map(() => 0), ...gN.cols.map(() => 1)];
+      pv = Array.from(LIMPA.moderated(A.map((a, i) => a.concat(B[i])), g).p);
+    } else pv = QT.tests(A, B, test_).map(x => x.p);   // dpcDE without standard errors: moderated t, as the engine
     if (test) for (let i = 0; i < nr; i++) if (!test[prot.rows[i]]) pv[i] = NaN;   // adj p over the tested rows only
     const padj = QT.bh(pv);
     let up = 0, down = 0, upA = 0, downA = 0; const call = new Int8Array(nr), keepMF = new Uint8Array(nr);
@@ -475,7 +485,7 @@ const QP = (() => {
       if (pp <= p.p && fc[i] >= p.fc) { call[i] = 1; up++; } else if (pp <= p.p && fc[i] <= -p.fc) { call[i] = -1; down++; }
       if (padj[i] <= p.p && Math.abs(fc[i]) >= p.fc) { if (fc[i] > 0) upA++; else downA++; }
     }
-    return { num: gN.name, den: gD.name, fc, p: Float64Array.from(pv), padj: Float64Array.from(padj), mf, keepMF, call, up, down, upA, downA, cvN, cvD, tested: keepMF.reduce((a, b) => a + b, 0) };
+    return { num: gN.name, den: gD.name, test: test_, fc, p: Float64Array.from(pv), padj: Float64Array.from(padj), mf, keepMF, call, up, down, upA, downA, cvN, cvD, tested: keepMF.reduce((a, b) => a + b, 0) };
   }
 
   /* ---------- the whole chain ---------- */
@@ -524,5 +534,5 @@ const QP = (() => {
       Li: Float32Array.from(I.L), imp: Uint8Array.from(I.imp), off: N.off, tmm: N.tmm || null, tmmIn: true, nSubset: subset.length,
       prot: { rows: Int32Array.from(R.rows), M: Float32Array.from(R.M), np: Int32Array.from(R.np) }, meas: Uint8Array.from(meas), stats: S, comps: CS, t };
   }
-  return { run, dukeBins, RRng, qnorm, clowess, lowessFn, tmmFactors, medpolish, maxlfq, ntile, noiseInflection, normalize, impute, rollup, filter };
+  return { run, stats, dukeBins, RRng, qnorm, clowess, lowessFn, tmmFactors, medpolish, maxlfq, ntile, noiseInflection, normalize, impute, rollup, filter };
 })();

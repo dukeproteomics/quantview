@@ -112,8 +112,8 @@ def write_html(data, f32, u16, u8, out_path, keep_results=True):
     css = open(os.path.join(VIEWER, "viewer.css"), encoding="utf-8").read()
     rd = lambda f: open(os.path.join(VIEWER, f), encoding="utf-8").read()
     viewer = rd("viewer.js").replace("/*COMPARE*/", rd("compare.js")).replace("/*PATHWAY*/", rd("pathway.js")).replace("/*PHOSPHO*/", rd("phospho.js")).replace("/*PUBLISH*/", rd("publish.js"))   # Compare shares the viewer's scope
-    js = "\n".join([*(rd(f) for f in ("charts.js", "stats.js", "process.js", "engine.js")), viewer])
-    worker = "\n".join(rd(f) for f in ("stats.js", "process.js", "worker.js"))   # the processing chain, run off the UI thread
+    js = "\n".join([*(rd(f) for f in ("charts.js", "stats.js", "limpa.js", "process.js", "engine.js")), viewer])
+    worker = "\n".join(rd(f) for f in ("stats.js", "limpa.js", "process.js", "worker.js"))   # the processing chain, run off the UI thread
     blob = json.dumps(data, separators=(",", ":")).encode()
     for k, v in {"{{TITLE}}": data["meta"].get("name", ""), "{{DATA}}": _b64gz(blob), "{{F32}}": _b64gz(f32.tobytes()),
                  "{{U16}}": _b64gz(u16.tobytes()), "{{U8}}": _b64gz(u8.tobytes())}.items():

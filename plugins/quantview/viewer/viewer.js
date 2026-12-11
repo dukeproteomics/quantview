@@ -321,7 +321,7 @@ function render() {
   popDone(); bindZooms();
   $("#statusbar").textContent = `${D.meta.name} · ${D.meta.format} · ${D.meta.level}-level report · ${C.inc.length} of ${m} samples included · ` +
     `${LEVELS[st.level].toLowerCase()} shown, ${st.stage === "proc" && PROC.res ? "processed values (" + esc(NORMS[PROC.res.params.norm.method]) + ", " + esc(IMPS[PROC.res.params.impute.method]) + ", " + esc(ROLLS[PROC.res.params.rollup.method]) + ")" : "raw values"} · ` +
-    (PROC.readOnly ? `saved R results (${SAVED.meta.time}) · ` : `engine: ${ENGINE_NAME} · `) + (PROC.res ? `chain: filter ${PROC.res.t.filter.toFixed(0)} · normalize ${PROC.res.t.norm.toFixed(0)} · impute ${PROC.res.t.impute.toFixed(0)} · roll up ${PROC.res.t.rollup.toFixed(0)} · stats ${PROC.res.t.stats.toFixed(0)} ms` : "chain: computing…");
+    (PROC.readOnly ? `saved R results (${SAVED.meta.time})${PROC.res?.liveStats ? ", statistics recomputed in the browser" : ""} · ` : `engine: ${ENGINE_NAME} · `) + (PROC.res ? `chain: filter ${PROC.res.t.filter.toFixed(0)} · normalize ${PROC.res.t.norm.toFixed(0)} · impute ${PROC.res.t.impute.toFixed(0)} · roll up ${PROC.res.t.rollup.toFixed(0)} · stats ${PROC.res.t.stats.toFixed(0)} ms` : "chain: computing…");
 }
 function dashboard() {
   const pc = C.rows.protein.length, pp = C.rows.peptide.length, pr = C.rows.precursor.length;
@@ -800,8 +800,21 @@ st.proc = stampNorm(coupleLimpa(st.proc || defaultProc())); if (st.pdraft) coupl
 if (SAVED?.meta?.params) stampNorm(SAVED.meta.params);
 const PROC = { w: null, bench: null, id: 0, latest: 0, version: 0, res: null, pin: null, busy: false, benchRes: {}, benchBusy: null };
 const sameAsSaved = () => SAVED && JSON.stringify(st.proc) === JSON.stringify(SAVED.meta.params);
-PROC.readOnly = !ENGINE && !!SAVED && sameAsSaved();   // offline with the saved settings: show the saved R results, settings read-only
-function savedResult() { const r = SAVED.res; r.params = JSON.parse(JSON.stringify(SAVED.meta.params)); r.metrics = metricsOf(r); r.saved = true; return r; }
+/* Offline with saved R results (user, 2026-12-11): the processing (filter to roll up) stays the saved R result and is read-only; the
+   statistics and comparisons stay live and are recomputed in the browser from the saved protein table (dpcDE: limpa.js). */
+const UPSTREAM = ["filter", "norm", "impute", "rollup"];
+const upstreamAsSaved = (P = st.proc) => !!SAVED && UPSTREAM.every(k => JSON.stringify(P[k]) === JSON.stringify(SAVED.meta.params[k]));
+PROC.readOnly = !ENGINE && !!SAVED && upstreamAsSaved();
+function savedResult(params = st.proc) {
+  const base = SAVED.res, P = JSON.parse(JSON.stringify(params)), r = { ...base, params: P, saved: true };
+  if (JSON.stringify(P.stats) !== JSON.stringify(SAVED.meta.params.stats)) {   // other comparisons, test or cutoffs: recompute the statistics here
+    const t0 = performance.now(), ng = INPUT.groups.filter(g => !g.spqc), tst = INPUT.test || null;
+    r.stats = QP.stats(P.stats, base.prot, base.meas, INPUT.m, ng, undefined, tst);
+    r.comps = (P.stats.comps || []).map(cp => QP.stats(P.stats, base.prot, base.meas, INPUT.m, ng, cp, tst));
+    r.t = { ...base.t, stats: performance.now() - t0 }; r.liveStats = true;
+  }
+  r.metrics = metricsOf(r); return r;
+}
 function dropROnly() { for (const P of [st.proc, st.pdraft].filter(Boolean)) { for (const [path, ms] of Object.entries(R_ONLY)) { const [a, b] = path.split("."); if (ms.includes(P[a][b])) P[a][b] = defaultProc()[a][b]; } coupleLimpa(P, "impute"); } }
 if (!ENGINE && !PROC.readOnly) dropROnly();
 let RTMED = null;
@@ -842,7 +855,12 @@ function procInit() {   // (re)send the input: on load, and when samples, groups
 }
 let runTimer = null;
 function procRun(params = st.proc, tag = "cur") {
-  if (PROC.readOnly) return;
+  if (PROC.readOnly) {   // saved R processing: only the statistics are recomputed (in the browser)
+    if (!upstreamAsSaved(params)) return;
+    const id = ++PROC.id; if (tag === "cur") { PROC.latest = id; PROC.busy = true; procStatus(); }
+    setTimeout(() => { try { onResult({ data: { type: "result", id, tag, res: savedResult(params) } }); } catch (e) { onResult({ data: { type: "error", message: String(e.stack || e) } }); } }, 0);
+    return;
+  }
   stampNorm(params); if (INPUT && params.norm.subset !== "all" && !INPUT.normSubsets[params.norm.subset]) { procInit(); if (params === st.proc || tag === "A") return; }   // a new rule set: send its mask
   const id = ++PROC.id; if (tag === "cur") PROC.latest = id;
   const msg = { type: "run", id, tag, params: JSON.parse(JSON.stringify(params)) };
@@ -960,7 +978,8 @@ function diffParams(a, b) {   // what differs between A and the current settings
 const opt = (o, v) => Object.entries(o).map(([k, l]) => `<option value="${k}" ${k == v ? "selected" : ""}>${esc(l)}</option>`).join("");
 const num = (path, v, step = 1, w = 54) => `<input type="number" data-p="${path}" value="${v}" step="${step}" style="width:${w}px">`;
 const chk = (path, v) => `<input type="checkbox" data-p="${path}" ${v ? "checked" : ""}>`;
-const sel = (path, o, v) => `<select data-p="${path}">${Object.entries(o).map(([k, l]) => { const off = !ENGINE && (R_ONLY[path] || []).includes(k);
+const savedDpc = () => PROC.readOnly && !!SAVED?.res?.prot?.se;   // saved DPC-Quant results: dpcDE runs in the browser (limpa.js)
+const sel = (path, o, v) => `<select data-p="${path}">${Object.entries(o).map(([k, l]) => { const off = !ENGINE && (R_ONLY[path] || []).includes(k) && !(path === "stats.test" && savedDpc());
   return `<option value="${k}" ${k == v ? "selected" : ""} ${off ? "disabled" : ""}>${esc(l)}${off ? " (needs the R engine)" : ""}</option>`; }).join("")}</select>`;
 function recommend(step) {
   const p = pdraft(), r = anyPending() ? null : PROC.res, rec = { };   // judged on the settings shown (the draft); result numbers only once applied
@@ -1170,7 +1189,7 @@ function renderProcess() {
         <div class="pane-body" style="padding:2px 8px;max-height:330px">${strip}${r?.checks?.length ? `<div class="plotnote" style="color:#8a5a00"><b>Checks:</b> ${r.checks.map(esc).join(" · ")}</div>` : ""}${diffs.length ? `<div class="plotnote">A differs from the current settings in: <b>${diffs.map(esc).join("; ")}</b></div>` : ""}</div></div>
       <div class="pane grow"><div class="pane-title" id="procplots-title"></div><div class="tabbody"><div class="plots" id="procplots"></div></div></div>
     </div></div>`;
-  if (PROC.readOnly) $$("[data-p], [data-fon], [data-act^='f-'], [data-act^='p-'], [data-act^='bench:'], [data-act='pin']", v).forEach(el => el.disabled = true);
+  if (PROC.readOnly) $$("[data-p]:not([data-p^='stats.']), [data-fon], [data-act^='f-'], [data-act^='p-']:not([data-act='p-apply']):not([data-act='p-discard']), [data-act^='bench:'], [data-act='pin']", v).forEach(el => el.disabled = true);
   // a filter switched on opens its Settings window; nothing runs until Apply filters
   $$("[data-fon]", v).forEach(el => el.onchange = () => {
     const F = FILTERS.find(x => x.key === el.dataset.fon); editFilter(f => F.set(f, el.checked));
@@ -1365,7 +1384,8 @@ function savedBanner() {
   const s = SAVED.meta, p = s.params, eng = s.engine ? `R ${s.engine.r}, limma ${s.engine.packages.limma}, limpa ${s.engine.packages.limpa}` : "R";
   const what = `${esc(NORMS[p.norm.method])} · ${esc(IMPS[p.impute.method])} · ${esc(ROLLS[p.rollup.method])} · ${esc(TESTS[p.stats.test] || p.stats.test)}`;
   if (PROC.readOnly) return `<div class="yellowbox small"><b>Saved results</b>, computed by the R engine (${esc(eng)}) on ${esc(s.time)}: ${what}.
-    This file was opened without the engine, so the settings are shown read-only. <button class="btn" data-act="saved-explore">Try other settings in the browser</button></div>`;
+    This file was opened without the engine: the processing (filter to roll up) is the saved R result and read-only. Comparisons, the test and the cutoffs can still be changed; the statistics are then recomputed in the browser${SAVED.res.prot.se ? " (dpcDE ported from limpa and checked against R)" : ""}.
+    <button class="btn" data-act="saved-explore">Try other processing settings in the browser</button></div>`;
   return `<div class="yellowbox small"><b>Saved in this file</b> on ${esc(s.time)}: ${what}.${sameAsSaved() ? " These are the current settings." : ` <button class="btn" data-act="saved-restore">${ENGINE ? "Restore the saved settings" : "Back to the saved results"}</button>`}</div>`;
 }
 async function saveMyDefaults() {

@@ -41,12 +41,25 @@ python3 -m quantview serve  --dir <experiments/<name>>            # R engine: op
   Fix the sheet (or make one with the DPDP Step 0 sample sheet) before building.
 - Open the html in Chrome / Edge / Firefox (`xdg-open`). Views: Load (checks + Approve settings), Organize (drag samples
   between groups, colours, include, design matrix), QC (counts, distributions, correlation, CV, PCA, missing, spike-ins, RT).
-- Process: the DPDP chain (filter, normalize, impute, roll up, statistics preview), computed by the R engine (`serve`; limpa and vsn only there) or, with the file opened directly, by the in-page fallback. Each step card has
+- Process: the DPDP chain (filter, normalize, impute, roll up, statistics preview), computed by the R engine (`serve`; vsn and the limpa quantification only there) or, with the file opened directly, by the in-page fallback. Each step card has
   settings, a recommendation with its reason and before/after plots; the strip shows the effect on the final results. Pin A,
   change a setting, compare. "Compare all methods" runs the chain once per method. QC can show raw or processed data.
 - Every Process step edits a draft (`st.pdraft`, one for the whole chain because limpa couples impute, roll up and test):
   steps with changes say "changes not applied"; **Apply** (in the step, or "Apply changes" in the pane title) recomputes once,
   Discard drops the draft. Go back to A and Restore saved apply at once.
+- Saved results opened without the engine (user, 2026-12-11; the base of the customer file): the processing (filter to roll up) is
+  the saved R result and read-only (`PROC.readOnly` = upstream settings as saved, `upstreamAsSaved`); comparisons, test and
+  cutoffs stay live and are recomputed in the browser from the saved protein table (`savedResult`, `QP.stats`).
+  - dpcDE runs offline via `viewer/limpa.js` (LIMPA.dpcDE, ported from limpa 1.4.2 / limma). It uses the saved DPC-Quant values,
+    standard errors and measured flags (= limpa's n.observations > 0). wire.R saves DPC-Quant values and SEs as f64 (float32
+    moved p by ~2e-5).
+  - Moderated t (page and worker) uses LIMPA.moderated (limma lmFit + eBayes, zero variances floored, unequal df ->
+    fitFDistUnequalDF1).
+  - Checked on 11504 against R: dpcDE p within 1e-9 relative on 6 comparisons (2 v 3, merged groups, shuffled labels,
+    no / single imputed, 300 proteins), identical prior df and calls. Browser offline = engine for dpcDE (999 / 347; swapped
+    347 / 999) and moderated (330 / 1,021, BH 1,187).
+  - Rows with identical values in a group: R's QR leaves ~1e-31 variance, so p can differ by ~1e-6 relative there.
+  - "Try other processing settings in the browser" leaves this mode (JS chain, no limpa).
 - No shared ("lab") defaults: each analyst's own, for every step ("My defaults: Use / Save these" in the steps pane; engine:
   `~/.config/quantview/defaults.json` key `proc`). Without saved defaults: filters off, factors from every precursor.
 - Normalize "Factors from" (Choose…): Leave-out rules and Use-only rules (DPDP norm_exclude / norm_include), each a field

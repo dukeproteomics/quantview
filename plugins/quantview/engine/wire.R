@@ -62,9 +62,10 @@ wire_result <- function(r, extra = list(), compact = FALSE) {   # compact: precu
   lt <- if (compact) "q16" else "f32"
   bl <- list(keep = list(type = "i32", data = r$keep - 1L), Lf = list(type = lt, data = r$Lf), Ln = list(type = lt, data = r$Ln),
              Li = list(type = lt, data = r$Li), imp = list(type = "u8", data = 1L * r$imp),
-             prot.rows = list(type = "i32", data = R$rows), prot.M = list(type = "f32", data = R$M), prot.np = list(type = "i32", data = R$np),
+             prot.rows = list(type = "i32", data = R$rows), prot.M = list(type = if (is.null(R$se)) "f32" else "f64", data = R$M), prot.np = list(type = "i32", data = R$np),
              meas = list(type = "u8", data = 1L * r$meas))
-  if (!is.null(R$se)) bl$prot.se <- list(type = "f32", data = unname(as.matrix(R$se)))
+  # DPC-Quant: values and standard errors in full precision, so the browser's dpcDE (limpa.js, saved files) matches R (float32 moves p by ~2e-5)
+  if (!is.null(R$se)) bl$prot.se <- list(type = "f64", data = unname(as.matrix(R$se)))
   if (!is.null(s)) {
     hdr$stats <- s[c("num", "den", "test", "up", "down", "upA", "downA", "tested")]
     for (k in c("fc", "p", "padj", "mf", "cvN", "cvD")) bl[[paste0("stats.", k)]] <- list(type = "f64", data = s[[k]])
